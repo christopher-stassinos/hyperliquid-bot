@@ -1,0 +1,19 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -r requirements.txt
+      - run: python collector.py --selftest
+      - run: python scanner.py --selftest
+      - run: python security_test.py
+      - run: python -c "import dashboard; dashboard.CONFIG.db_path=':memory:'; s=dashboard.state(); assert s['mode']=='PAPER ONLY' and not s['execution_enabled']"
+      - run: python gpu_worker.py --selftest
