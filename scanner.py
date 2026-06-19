@@ -52,7 +52,8 @@ def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
             signals.append(signal)
             if approved and cfg.paper_execution:
                 order = client.submit_paper_order(
-                    signal.option_symbol, signal.quantity, signal.premium / 100
+                    signal.option_symbol, signal.quantity, signal.premium / 100,
+                    f"options-lab-scan-{signal.option_symbol}",
                 )
                 submitted.append(order)
         except Exception as exc:
@@ -109,4 +110,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

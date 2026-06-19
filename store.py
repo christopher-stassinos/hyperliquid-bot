@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS gpu_runs(
  rows INTEGER NOT NULL, epochs INTEGER NOT NULL, loss REAL NOT NULL,
  artifact TEXT NOT NULL, status TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS execution_attempts(
+ id INTEGER PRIMARY KEY, ts TEXT NOT NULL, signal_id INTEGER NOT NULL UNIQUE,
+ client_order_id TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, approved INTEGER NOT NULL,
+ reason TEXT NOT NULL, broker_order_id TEXT, broker_status TEXT, response_json TEXT
+);
 """
 
 
@@ -83,6 +88,45 @@ class Store:
         )
         self.conn.commit()
 
+    def signal_by_id(self, signal_id: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM signals WHERE id=?", (signal_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def latest_candidate(self) -> dict | None:
+        row = self.conn.execute(
+            """SELECT * FROM signals WHERE status='CANDIDATE'
+            ORDER BY score DESC,id DESC LIMIT 1"""
+        ).fetchone()
+        return dict(row) if row else None
+
+    def execution_for_signal(self, signal_id: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM execution_attempts WHERE signal_id=?", (signal_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def execution_attempt(
+        self, signal_id: int, client_order_id: str, approved: bool, reason: str,
+        broker_order_id="", broker_status="", response=None,
+    ):
+        self.conn.execute(
+            """INSERT INTO execution_attempts(ts,signal_id,client_order_id,mode,
+            approved,reason,broker_order_id,broker_status,response_json)
+            VALUES(?,?,?,?,?,?,?,?,?)""",
+            (
+                now(), signal_id, client_order_id, "ALPACA_PAPER",
+                int(approved), reason, broker_order_id, broker_status,
+                json.dumps(response or {}, separators=(",", ":")),
+            ),
+        )
+        self.conn.execute(
+            "UPDATE signals SET status=? WHERE id=?",
+            ("SUBMITTED" if approved else "REJECTED", signal_id),
+        )
+        self.conn.commit()
+
     def gpu_run(self, device, rows, epochs, loss, artifact, status="complete"):
         self.conn.execute(
             """INSERT INTO gpu_runs(ts,device,rows,epochs,loss,artifact,status)
@@ -95,6 +139,7 @@ class Store:
         allowed = {
             "collection_runs", "underlying_snapshots", "option_snapshots",
             "signals", "gpu_runs",
+            "execution_attempts",
         }
         if table not in allowed:
             raise ValueError("invalid table")
@@ -109,6 +154,7 @@ class Store:
         for table in (
             "collection_runs", "underlying_snapshots", "option_snapshots",
             "signals", "gpu_runs",
+            "execution_attempts",
         ):
             result[table] = self.conn.execute(
                 f"SELECT COUNT(*) FROM {table}"

@@ -57,6 +57,7 @@ def state() -> dict:
             "collection_runs": store.latest("collection_runs", 8),
             "underlyings": store.latest("underlying_snapshots", 10),
             "signals": store.latest("signals", 12),
+            "execution_attempts": store.latest("execution_attempts", 12),
             "gpu_runs": store.latest("gpu_runs", 5),
             "gpu": gpu_state(),
             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -77,4 +78,3 @@ def api_state():
 
 if __name__ == "__main__":
     app.run(CONFIG.dashboard_host, CONFIG.dashboard_port, debug=False)
-

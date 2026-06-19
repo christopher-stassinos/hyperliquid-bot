@@ -49,8 +49,20 @@ holder.
 ## OpenClaw use
 
 OpenClaw is optional. The included [`openclaw/SKILL.md`](openclaw/SKILL.md)
-limits it to collector health, daily reports, alerts, and GPU-job orchestration.
-It explicitly forbids credentials, execution-gate changes, and order calls.
+supports collector health, reports, GPU-job orchestration, and one narrowly
+scoped Alpaca paper-execution command:
+
+```powershell
+python openclaw_trade.py --latest
+```
+
+The bridge rechecks the market clock, account equity, daily loss, score,
+premium, quantity, positions, open orders, idempotency, execution gate, paper
+domain, and local kill switch before submitting. Every accepted or rejected
+attempt is audited in SQLite.
+
+Create `TRADING_DISABLED` in the project root for an immediate execution stop.
+OpenClaw cannot call the broker endpoint directly or switch to live trading.
 
 ## Setup
 

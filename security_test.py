@@ -18,7 +18,9 @@ def main() -> int:
         session=NoNetwork(),
     )
     try:
-        client.submit_paper_order("SPY260717C00610000", 1, 1.25)
+        client.submit_paper_order(
+            "SPY260717C00610000", 1, 1.25, "security-test-order"
+        )
         raise AssertionError("execution gate was bypassed")
     except RuntimeError:
         pass
@@ -28,4 +30,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

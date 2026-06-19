@@ -73,7 +73,9 @@ class AlpacaClient:
             {"feed": "indicative", "limit": 1000},
         )
 
-    def submit_paper_order(self, symbol: str, qty: int, limit_price: float) -> dict:
+    def submit_paper_order(
+        self, symbol: str, qty: int, limit_price: float, client_order_id: str,
+    ) -> dict:
         if not self.cfg.paper_execution:
             raise RuntimeError("Paper execution gate is OFF")
         self.cfg.assert_paper_only()
@@ -84,7 +86,8 @@ class AlpacaClient:
             "type": "limit",
             "time_in_force": "day",
             "limit_price": f"{limit_price:.2f}",
-            "client_order_id": f"options-lab-{symbol}"[:48],
+            "client_order_id": client_order_id[:128],
+            "position_intent": "buy_to_open",
         }
         response = self.session.post(
             f"{self.cfg.trading_base}/v2/orders",
@@ -94,4 +97,3 @@ class AlpacaClient:
         )
         response.raise_for_status()
         return response.json()
-
