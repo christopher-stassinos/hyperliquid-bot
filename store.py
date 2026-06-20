@@ -201,5 +201,24 @@ class Store:
                 })
         return result
 
+    def training_readiness(self) -> dict:
+        symbols = [
+            dict(r) for r in self.conn.execute(
+                """SELECT symbol,COUNT(*) AS snapshots,MIN(ts) AS first_ts,
+                MAX(ts) AS last_ts FROM underlying_snapshots
+                GROUP BY symbol ORDER BY symbol"""
+            )
+        ]
+        labeled_rows = sum(max(int(x["snapshots"]) - 1, 0) for x in symbols)
+        return {
+            "symbols": symbols,
+            "symbol_count": len(symbols),
+            "snapshots": sum(int(x["snapshots"]) for x in symbols),
+            "labeled_rows": labeled_rows,
+            "minimum_labeled_rows": 64,
+            "recommended_labeled_rows": 500,
+            "ready": labeled_rows >= 64,
+        }
+
     def close(self):
         self.conn.close()

@@ -84,12 +84,23 @@ def selftest() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--readiness", action="store_true")
     parser.add_argument("--epochs", type=int, default=100)
     args = parser.parse_args()
     if args.selftest:
         return selftest()
     store = Store(CONFIG.db_path)
     try:
+        readiness = store.training_readiness()
+        if args.readiness:
+            print(json.dumps(readiness, indent=2))
+            return 0 if readiness["ready"] else 2
+        if not readiness["ready"]:
+            raise RuntimeError(
+                f"GPU training not ready: {readiness['labeled_rows']} labeled "
+                f"rows; collect at least {readiness['minimum_labeled_rows']} "
+                "time-separated rows first. Run gpu_worker.py --readiness."
+            )
         result = train(store.training_rows(), CONFIG.model_path, args.epochs)
         store.gpu_run(**result)
         print(json.dumps(result, indent=2))

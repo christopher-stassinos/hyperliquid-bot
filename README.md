@@ -74,12 +74,28 @@ runs the GPU worker.
 ```powershell
 python -m pip install -r requirements-gpu.txt
 python gpu_worker.py --selftest
+python gpu_worker.py --readiness
 python gpu_worker.py --epochs 200
 ```
 
+The GPU self-test uses synthetic rows and proves CUDA/PyTorch execution only.
+Real training requires at least 64 labeled, time-separated underlying rows;
+500+ are recommended for the first useful experiment. With eight assets and a
+five-minute collection interval, 64 rows takes about 45 minutes and 500 rows
+takes roughly 5.5 hours.
+
 The Mac mini can collect into SQLite continuously. The RTX workstation can
-receive a copy of that database and train locally. Stored memory remains in the
-SQLite database and model artifacts, not inside the GPU.
+receive a consistent copy of that database and train locally. Stored memory
+remains in the SQLite database and model artifacts, not inside the GPU.
+
+Create a safe SQLite snapshot while the collector is running:
+
+```powershell
+python -c "import sqlite3; s=sqlite3.connect('options_lab.db'); d=sqlite3.connect('options_lab.snapshot.db'); s.backup(d); d.close(); s.close()"
+```
+
+Transfer `options_lab.snapshot.db` to the GPU server, rename it to
+`options_lab.db` inside the project directory, then run readiness and training.
 
 ## Tests
 

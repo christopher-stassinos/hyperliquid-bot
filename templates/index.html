@@ -17,6 +17,7 @@
 <section class="panel"><div class="heading"><h2>Public market tape</h2><small>stocks and crypto</small></div><div id="underlyings" class="grid"></div></section>
 </div><aside class="stack">
 <section class="panel"><div class="heading"><h2>RTX research worker</h2><small>local compute</small></div><div id="gpu"></div></section>
+<section class="panel"><div class="heading"><h2>Training readiness</h2><small>real labeled rows</small></div><div id="training"></div></section>
 <section class="panel"><div class="heading"><h2>Data vault</h2><small>SQLite on this machine</small></div><div id="pipeline" class="grid"></div></section>
 <section class="panel"><div class="heading"><h2>Sources</h2><small>read only</small></div><div class="sub">Yahoo public chart endpoint: stock prices and volume.<br><br>Cboe delayed quotes: public option chains and Greeks.<br><br>Kraken public ticker: credential-free crypto prices and volume.<br><br>SQLite: snapshots, candidates, simulated fills, positions, and GPU runs.</div></section>
 </aside></div>
@@ -28,6 +29,7 @@ $("positions").innerHTML=s.positions.length?s.positions.map(x=>`<div class="sign
 $("signals").innerHTML=s.signals.length?s.signals.map(x=>`<div class="signal"><div class="signal-top"><b>${esc(x.action)} ${esc(x.option_symbol)}</b><span class="score">${(x.score*100).toFixed(1)}</span></div><div class="sub">${esc(x.thesis)}</div><div class="sub">${esc(x.strategy)} | quoted cost ${money(x.premium)} | ${esc(x.status)}</div></div>`).join(""):'<div class="empty">No candidate has passed the screen.</div>';
 $("underlyings").innerHTML=s.underlyings.length?s.underlyings.map(x=>`<div class="cell"><span>${esc(x.symbol)}</span><b>${money(x.price)}</b><div class="sub"><span class="${x.daily_change>=0?"positive":"negative"}">${(x.daily_change*100).toFixed(2)}%</span> | vol ${Number(x.volume).toLocaleString()}</div></div>`).join(""):'<div class="empty">No public snapshots yet.</div>';
 let g=s.gpu;$("gpu").innerHTML=g.available?`<div class="gpu"><strong>${esc(g.name)}</strong><div class="sub">${g.memory_used_mb} / ${g.memory_total_mb} MB | ${g.temperature_c} C | ${g.utilization}% utilization</div><div class="bar"><i style="width:${g.utilization}%"></i></div></div>`:'<div class="empty">No NVIDIA GPU detected.</div>';
+let t=s.training,pct=Math.min(100,t.labeled_rows/t.minimum_labeled_rows*100);$("training").innerHTML=`<div class="gpu"><strong>${t.ready?"READY TO TRAIN":"COLLECTING HISTORY"}</strong><div class="sub">${t.labeled_rows} / ${t.minimum_labeled_rows} minimum labeled rows · ${t.snapshots} snapshots · ${t.symbol_count} assets</div><div class="bar"><i style="width:${pct}%"></i></div><div class="sub">500+ labeled rows recommended for a meaningful first experiment.</div></div>`;
 $("pipeline").innerHTML=Object.entries(s.counts).filter(x=>x[0]!="database_bytes").map(([k,v])=>`<div class="cell"><span>${esc(k.replaceAll("_"," "))}</span><b>${Number(v).toLocaleString()}</b></div>`).join("")}
 async function tick(){try{let r=await fetch("/api/state",{cache:"no-store"});render(await r.json())}catch(e){$("updated").textContent="disconnected"}}tick();setInterval(tick,5000);
 </script></body></html>

@@ -54,6 +54,7 @@ def state() -> dict:
             "underlyings": store.latest("underlying_snapshots", 14),
             "signals": store.latest("signals", 12),
             "gpu_runs": store.latest("gpu_runs", 5),
+            "training": store.training_readiness(),
             "gpu": gpu_state(),
             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
