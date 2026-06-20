@@ -2,73 +2,74 @@ from __future__ import annotations
 
 import argparse
 
-from alpaca_client import AlpacaClient
-from collector import normalize_option
 from config import CONFIG, Config
 from models import OptionQuote
+from public_data import PublicDataClient
 from risk import approve
 from store import Store
 from strategy import build_strategy
 
 
 def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
-    client = client or AlpacaClient(cfg)
+    client = client or PublicDataClient(cfg)
     strategy = build_strategy(cfg)
     fixtures = fixtures or {}
     signals = []
-    submitted = []
-    positions = fixtures.get("positions")
-    if positions is None:
-        positions = client.positions() if cfg.configured else []
-    day_pnl = float(fixtures.get("day_pnl", 0.0))
-    for underlying in cfg.watchlist:
+    fills = []
+    store.mark_paper_positions()
+    positions = store.open_paper_positions()
+    open_symbols = store.open_option_symbols()
+    day_pnl = sum(float(x["unrealized_pnl"]) for x in positions)
+    for underlying in cfg.stock_watchlist:
         try:
             data = fixtures.get(underlying)
             if data:
-                price = data["price"]
-                change = data["change"]
-                rows = data["options"]
+                price, change, rows = data["price"], data["change"], data["options"]
             else:
                 stock = client.stock_snapshot(underlying)
-                day = stock.get("dailyBar") or {}
-                prev = stock.get("prevDailyBar") or {}
-                price = float(day["c"])
-                change = price / float(prev["c"]) - 1
-                contracts = {
-                    x["symbol"]: x for x in client.option_contracts(underlying)
-                }
-                snapshots = client.option_chain(underlying).get("snapshots", {})
-                rows = [
-                    normalize_option(contracts[symbol], snap, underlying)
-                    for symbol, snap in snapshots.items() if symbol in contracts
-                ]
-            quotes = [OptionQuote(**{k: row[k] for k in OptionQuote.__dataclass_fields__}) for row in rows]
+                price, change = stock["price"], stock["change"]
+                rows = client.option_chain(underlying)
+            quotes = [
+                OptionQuote(**{
+                    k: row[k] for k in OptionQuote.__dataclass_fields__
+                }) for row in rows
+            ]
             signal = strategy.decide(underlying, price, change, quotes)
             if not signal:
                 continue
             approved, reason = approve(cfg, signal, len(positions), day_pnl)
+            if signal.option_symbol in open_symbols:
+                approved, reason = False, "option already held in local paper ledger"
             signal.thesis += f" Risk: {reason}."
             store.signal(signal)
+            signal_id = store.conn.execute(
+                "SELECT last_insert_rowid()"
+            ).fetchone()[0]
             signals.append(signal)
-            if approved and cfg.paper_execution:
-                order = client.submit_paper_order(
-                    signal.option_symbol, signal.quantity, signal.premium / 100,
-                    f"options-lab-scan-{signal.option_symbol}",
-                )
-                submitted.append(order)
+            if approved and cfg.paper_trading:
+                ask = signal.premium / 100
+                fill_price = ask * (1 + cfg.slippage_pct)
+                store.paper_fill(signal_id, signal, fill_price)
+                fills.append({
+                    "signal_id": signal_id,
+                    "symbol": signal.option_symbol,
+                    "fill_price": fill_price,
+                    "invested": fill_price * 100 * signal.quantity,
+                })
+                positions = store.open_paper_positions()
+                open_symbols.add(signal.option_symbol)
         except Exception as exc:
             signals.append({"underlying": underlying, "error": str(exc)})
-    return {"signals": signals, "submitted": submitted}
+    return {"signals": signals, "paper_fills": fills}
 
 
 def selftest() -> int:
     cfg = Config(
-        watchlist=("SPY",), db_path=":memory:", min_signal_score=0.40,
-        paper_execution=False,
+        stock_watchlist=("SPY",), crypto_watchlist=(), db_path=":memory:",
+        min_signal_score=0.40, paper_trading=True,
     )
     store = Store(":memory:")
     fixtures = {
-        "positions": [], "day_pnl": 0,
         "SPY": {
             "price": 600, "change": 0.015,
             "options": [{
@@ -82,9 +83,10 @@ def selftest() -> int:
     }
     result = scan_once(cfg, store, fixtures=fixtures)
     assert len(result["signals"]) == 1
-    assert result["submitted"] == []
+    assert len(result["paper_fills"]) == 1
     assert store.counts()["signals"] == 1
-    print("SCANNER SELFTEST PASSED: candidate created; no order submitted.")
+    assert store.counts()["paper_positions"] == 1
+    print("SCANNER SELFTEST PASSED: local paper position opened; no broker exists.")
     store.close()
     return 0
 
@@ -101,7 +103,7 @@ def main() -> int:
         result = scan_once(CONFIG, store)
         print(
             f"{len(result['signals'])} candidates; "
-            f"{len(result['submitted'])} Alpaca paper orders"
+            f"{len(result['paper_fills'])} local simulated fills"
         )
     finally:
         store.close()

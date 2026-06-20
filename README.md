@@ -1,87 +1,43 @@
-# alpaca_options_lab
+# public_market_lab
 
 [![CI](https://github.com/christopher-stassinos/alpaca_options_lab/actions/workflows/ci.yml/badge.svg)](https://github.com/christopher-stassinos/alpaca_options_lab/actions/workflows/ci.yml)
 
-A local-first, GPU-assisted options research and Alpaca paper-trading lab.
+A local-first, GPU-assisted market research and paper-trading lab. The GitHub
+repository keeps its original portfolio URL, but the runtime no longer depends
+on Alpaca or any brokerage account.
 
-## Resume summary
+## What it does
 
-- Collects underlying and option-chain snapshots from Alpaca.
-- Screens liquid SPY/QQQ/IWM/AAPL/NVDA contracts using spread, delta, open
-  interest, premium, and momentum constraints.
-- Supports a swappable deterministic or local-GPU/LLM research strategy.
-- Trains a small CUDA model on accumulated, time-ordered market snapshots.
-- Displays broker truth, research candidates, dataset health, and GPU telemetry.
-- Includes a constrained OpenClaw skill for reports, alerts, and experiment
-  orchestration.
-- Uses SQLite, automated tests, GitHub Actions, and a local Flask dashboard.
+- Collects credential-free stock data from Yahoo public endpoints and delayed
+  option chains from Cboe's public endpoint.
+- Collects BTC, ETH, and SOL ticker data from Kraken's public API.
+- Stores time-series snapshots locally in SQLite.
+- Screens options with transparent momentum, liquidity, spread, delta, and
+  premium constraints.
+- Simulates pessimistic fills in a local paper ledger and shows exact invested
+  capital, current value, and unrealized P&L.
+- Trains a compact CUDA model on accumulated time-ordered snapshots.
+- Offers a swappable deterministic or local Ollama research strategy.
+- Displays data health, candidates, paper positions, P&L, and GPU telemetry in
+  a local Flask dashboard.
 
-## Safety architecture
+## Safety model
 
-This project cannot target Alpaca's live trading endpoint. `Config` raises an
-error unless the URL is exactly:
+There is no broker client in this repository. The public data adapter has only
+GET requests. It contains no order endpoint, wallet support, API credentials,
+or live-trading switch.
 
-`https://paper-api.alpaca.markets`
+Every fill exists only in the local `paper_positions` SQLite table. The
+security test scans the Python source for forbidden broker-order surfaces.
 
-Order submission is additionally disabled unless
-`ALPACA_PAPER_EXECUTION=true`. The default, tests, dashboard, GPU worker, and
-OpenClaw skill all leave this gate off.
+Public feeds can be delayed, incomplete, rate-limited, or changed by their
+operators. This project is for research and portfolio demonstration, not
+investment advice or production execution.
 
-LLMs and GPU models generate research scores only. A deterministic risk module
-controls premium, quantity, score, position count, and daily-loss limits.
-
-## Real GPU use
-
-The Mac mini can run `collector.py` continuously and copy/serve the SQLite
-dataset to the RTX workstation. The GPU worker trains a compact model on
-time-ordered snapshots and writes a versioned artifact. As the dataset grows,
-the worker can be expanded to:
-
-- predict next-session direction and realized volatility;
-- identify volatility-surface anomalies;
-- rank option contracts in batches;
-- embed and classify market news;
-- run walk-forward hyperparameter searches.
-
-The RTX 3080 is therefore a research accelerator, not a broker credential
-holder.
-
-## OpenClaw use
-
-OpenClaw is optional. The included [`openclaw/SKILL.md`](openclaw/SKILL.md)
-supports collector health, reports, GPU-job orchestration, and one narrowly
-scoped Alpaca paper-execution command:
-
-```powershell
-python openclaw_trade.py --latest
-```
-
-The bridge rechecks the market clock, account equity, daily loss, score,
-premium, quantity, positions, open orders, idempotency, execution gate, paper
-domain, and local kill switch before submitting. Every accepted or rejected
-attempt is audited in SQLite.
-
-Create `TRADING_DISABLED` in the project root for an immediate execution stop.
-OpenClaw cannot call the broker endpoint directly or switch to live trading.
-
-## Setup
+## Run
 
 ```powershell
 python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-```
-
-Set Alpaca **paper** credentials in the environment:
-
-```powershell
-$env:ALPACA_API_KEY="..."
-$env:ALPACA_SECRET_KEY="..."
-```
-
-Keep execution disabled while collecting:
-
-```powershell
-$env:ALPACA_PAPER_EXECUTION="false"
 python collector.py --once
 python scanner.py --once
 python dashboard.py
@@ -89,22 +45,29 @@ python dashboard.py
 
 Open <http://127.0.0.1:5055>.
 
-For a credential-free portfolio preview using clearly labeled synthetic data:
+For continuous collection:
+
+```powershell
+python collector.py
+```
+
+Or launch the collector and dashboard together:
+
+```powershell
+.\run.ps1
+```
+
+No account, KYC, wallet, secret, or `.env` file is required.
+
+## Offline demo
 
 ```powershell
 python demo.py --reset
 python dashboard.py
 ```
 
-Only after reviewing candidates and risk behavior should you deliberately
-enable Alpaca paper orders:
-
-```powershell
-$env:ALPACA_PAPER_EXECUTION="true"
-python scanner.py --once
-```
-
-This still cannot place a live order.
+The demo seeds synthetic snapshots, opens local simulated option positions, and
+runs the GPU worker.
 
 ## GPU worker
 
@@ -114,8 +77,9 @@ python gpu_worker.py --selftest
 python gpu_worker.py --epochs 200
 ```
 
-Real training refuses to begin until at least eight labeled time-ordered
-snapshots exist.
+The Mac mini can collect into SQLite continuously. The RTX workstation can
+receive a copy of that database and train locally. Stored memory remains in the
+SQLite database and model artifacts, not inside the GPU.
 
 ## Tests
 
@@ -126,33 +90,29 @@ python security_test.py
 python gpu_worker.py --selftest
 ```
 
-Self-tests are offline and never contact Alpaca or submit orders.
+The self-tests are offline. A separate bounded `python collector.py --once`
+checks the current public endpoints.
 
 ## Architecture
 
 ```text
-Mac mini collector -> SQLite snapshots -> RTX GPU training/inference
-                              |
-                              v
-                    deterministic strategy/risk
-                              |
-                              v
-                  Alpaca PAPER API (optional gate)
-
-OpenClaw -> reports / alerts / GPU jobs only
+Yahoo public stocks/options ----\
+                                 -> SQLite -> strategy -> risk -> local paper ledger
+Kraken public crypto -----------/                         |
+                                                          v
+Mac mini collector -> dataset copy -> RTX training -> dashboard/OpenClaw reports
 ```
 
 ## Current limitations
 
-- Historical option data from Alpaca begins in February 2024.
-- Indicative options data may differ from an OPRA subscription.
-- The baseline momentum strategy is transparent plumbing, not proven alpha.
-- Live trading is intentionally out of scope.
+- Yahoo's chart endpoint is an unofficial public interface and may change.
+- Cboe option-chain payloads are delayed and can be several megabytes each.
+- Kraken supplies crypto spot data, not equity options.
+- The baseline strategy is plumbing for experimentation, not demonstrated edge.
+- Real-money execution is intentionally absent.
 
-## Official references
+## Public source documentation
 
-- [Options trading](https://docs.alpaca.markets/us/docs/options-trading-overview)
-- [Option chain snapshots](https://docs.alpaca.markets/reference/optionchain)
-- [Historical option data](https://docs.alpaca.markets/us/docs/historical-option-data)
-- [Paper trading](https://docs.alpaca.markets/docs/paper-trading)
-- [Multi-leg paper options](https://docs.alpaca.markets/us/v1.1/changelog/multi-leg-level-3-options-trading-in-paper)
+- [Yahoo Finance](https://finance.yahoo.com/)
+- [Cboe delayed quotes](https://www.cboe.com/delayed_quotes/)
+- [Kraken public REST API](https://docs.kraken.com/api/docs/rest-api/get-ticker-information/)

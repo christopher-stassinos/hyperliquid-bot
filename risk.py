@@ -13,5 +13,5 @@ def approve(cfg: Config, signal: Signal, open_positions: int, day_pnl: float):
         return False, "position cap reached"
     if day_pnl <= -cfg.max_daily_loss:
         return False, "daily loss limit reached"
-    return True, "approved for Alpaca paper only"
+    return True, "approved for local simulation only"
 

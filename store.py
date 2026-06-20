@@ -31,10 +31,12 @@ CREATE TABLE IF NOT EXISTS gpu_runs(
  rows INTEGER NOT NULL, epochs INTEGER NOT NULL, loss REAL NOT NULL,
  artifact TEXT NOT NULL, status TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS execution_attempts(
- id INTEGER PRIMARY KEY, ts TEXT NOT NULL, signal_id INTEGER NOT NULL UNIQUE,
- client_order_id TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, approved INTEGER NOT NULL,
- reason TEXT NOT NULL, broker_order_id TEXT, broker_status TEXT, response_json TEXT
+CREATE TABLE IF NOT EXISTS paper_positions(
+ id INTEGER PRIMARY KEY, opened_at TEXT NOT NULL, signal_id INTEGER NOT NULL UNIQUE,
+ underlying TEXT NOT NULL, option_symbol TEXT NOT NULL UNIQUE, side TEXT NOT NULL,
+ quantity INTEGER NOT NULL, entry_price REAL NOT NULL, current_price REAL NOT NULL,
+ invested REAL NOT NULL, current_value REAL NOT NULL, unrealized_pnl REAL NOT NULL,
+ status TEXT NOT NULL DEFAULT 'OPEN'
 );
 """
 
@@ -88,43 +90,56 @@ class Store:
         )
         self.conn.commit()
 
-    def signal_by_id(self, signal_id: int) -> dict | None:
-        row = self.conn.execute(
-            "SELECT * FROM signals WHERE id=?", (signal_id,)
-        ).fetchone()
-        return dict(row) if row else None
-
-    def latest_candidate(self) -> dict | None:
-        row = self.conn.execute(
-            """SELECT * FROM signals WHERE status='CANDIDATE'
-            ORDER BY score DESC,id DESC LIMIT 1"""
-        ).fetchone()
-        return dict(row) if row else None
-
-    def execution_for_signal(self, signal_id: int) -> dict | None:
-        row = self.conn.execute(
-            "SELECT * FROM execution_attempts WHERE signal_id=?", (signal_id,)
-        ).fetchone()
-        return dict(row) if row else None
-
-    def execution_attempt(
-        self, signal_id: int, client_order_id: str, approved: bool, reason: str,
-        broker_order_id="", broker_status="", response=None,
-    ):
+    def paper_fill(self, signal_id: int, signal, fill_price: float):
+        invested = fill_price * 100 * signal.quantity
         self.conn.execute(
-            """INSERT INTO execution_attempts(ts,signal_id,client_order_id,mode,
-            approved,reason,broker_order_id,broker_status,response_json)
-            VALUES(?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO paper_positions(
+            opened_at,signal_id,underlying,option_symbol,side,quantity,entry_price,
+            current_price,invested,current_value,unrealized_pnl,status)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN')""",
             (
-                now(), signal_id, client_order_id, "ALPACA_PAPER",
-                int(approved), reason, broker_order_id, broker_status,
-                json.dumps(response or {}, separators=(",", ":")),
+                now(), signal_id, signal.underlying, signal.option_symbol,
+                signal.action, signal.quantity, fill_price, fill_price,
+                invested, invested, 0.0,
             ),
         )
         self.conn.execute(
-            "UPDATE signals SET status=? WHERE id=?",
-            ("SUBMITTED" if approved else "REJECTED", signal_id),
+            "UPDATE signals SET status='PAPER_FILLED' WHERE id=?", (signal_id,)
         )
+        self.conn.commit()
+
+    def open_paper_positions(self) -> list[dict]:
+        return [
+            dict(r) for r in self.conn.execute(
+                "SELECT * FROM paper_positions WHERE status='OPEN' ORDER BY id DESC"
+            )
+        ]
+
+    def open_option_symbols(self) -> set[str]:
+        return {
+            r[0] for r in self.conn.execute(
+                "SELECT option_symbol FROM paper_positions WHERE status='OPEN'"
+            )
+        }
+
+    def mark_paper_positions(self):
+        positions = self.open_paper_positions()
+        for position in positions:
+            quote = self.conn.execute(
+                """SELECT bid,ask FROM option_snapshots WHERE symbol=?
+                ORDER BY id DESC LIMIT 1""", (position["option_symbol"],)
+            ).fetchone()
+            if not quote:
+                continue
+            bid, ask = float(quote["bid"] or 0), float(quote["ask"] or 0)
+            mark = (bid + ask) / 2 if bid and ask else bid or ask
+            current = mark * 100 * position["quantity"]
+            pnl = current - position["invested"]
+            self.conn.execute(
+                """UPDATE paper_positions SET current_price=?,current_value=?,
+                unrealized_pnl=? WHERE id=?""",
+                (mark, current, pnl, position["id"]),
+            )
         self.conn.commit()
 
     def gpu_run(self, device, rows, epochs, loss, artifact, status="complete"):
@@ -139,7 +154,7 @@ class Store:
         allowed = {
             "collection_runs", "underlying_snapshots", "option_snapshots",
             "signals", "gpu_runs",
-            "execution_attempts",
+            "paper_positions",
         }
         if table not in allowed:
             raise ValueError("invalid table")
@@ -154,7 +169,7 @@ class Store:
         for table in (
             "collection_runs", "underlying_snapshots", "option_snapshots",
             "signals", "gpu_runs",
-            "execution_attempts",
+            "paper_positions",
         ):
             result[table] = self.conn.execute(
                 f"SELECT COUNT(*) FROM {table}"

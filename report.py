@@ -10,13 +10,13 @@ def build_report() -> dict:
     store = Store(CONFIG.db_path)
     try:
         return {
-            "mode": "ALPACA PAPER ONLY",
-            "execution_gate": CONFIG.paper_execution,
-            "configured": CONFIG.configured,
+            "mode": "LOCAL PAPER / PUBLIC DATA",
+            "paper_trading": CONFIG.paper_trading,
             "counts": store.counts(),
             "latest_run": (store.latest("collection_runs", 1) or [None])[0],
             "latest_gpu": (store.latest("gpu_runs", 1) or [None])[0],
             "signals": store.latest("signals", 10),
+            "positions": store.open_paper_positions(),
         }
     finally:
         store.close()

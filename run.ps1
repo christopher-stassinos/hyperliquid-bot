@@ -6,6 +6,7 @@ $python = "C:\Users\XRIS\AppData\Local\Programs\Python\Python312\python.exe"
 $workers = @(Get-CimInstance Win32_Process | Where-Object {
   $_.Name -eq "python.exe" -and
   ($_.CommandLine -like "*alpaca_options_lab*collector.py*" -or
+   $_.CommandLine -like "*alpaca_options_lab*scanner.py*" -or
    $_.CommandLine -like "*alpaca_options_lab*dashboard.py*")
 })
 $parents = @($workers | Select-Object -ExpandProperty ParentProcessId -Unique)
@@ -21,15 +22,13 @@ foreach ($parentId in $parents) {
   }
 }
 
-if ($env:ALPACA_API_KEY -and $env:ALPACA_SECRET_KEY) {
-  Start-Process powershell -ArgumentList @(
-    "-NoExit","-Command",
-    "Set-Location -LiteralPath '$here'; `$host.UI.RawUI.WindowTitle='alpaca_options_lab - COLLECTOR'; & '$python' collector.py"
-  )
-}
 Start-Process powershell -ArgumentList @(
   "-NoExit","-Command",
-  "Set-Location -LiteralPath '$here'; `$host.UI.RawUI.WindowTitle='alpaca_options_lab - DASHBOARD'; & '$python' dashboard.py"
+  "Set-Location -LiteralPath '$here'; `$host.UI.RawUI.WindowTitle='public_market_lab - COLLECTOR'; & '$python' collector.py"
+)
+Start-Process powershell -ArgumentList @(
+  "-NoExit","-Command",
+  "Set-Location -LiteralPath '$here'; `$host.UI.RawUI.WindowTitle='public_market_lab - DASHBOARD'; & '$python' dashboard.py"
 )
 Start-Sleep -Seconds 3
 Start-Process "http://127.0.0.1:5055"

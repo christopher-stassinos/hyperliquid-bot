@@ -50,8 +50,8 @@ def seed(reset=False) -> dict:
             },
         }
         cfg = Config(
-            watchlist=("SPY", "QQQ"), db_path=CONFIG.db_path,
-            min_signal_score=0.40, paper_execution=False,
+            stock_watchlist=("SPY", "QQQ"), crypto_watchlist=(),
+            db_path=CONFIG.db_path, min_signal_score=0.40, paper_trading=True,
         )
         for underlying in ("SPY", "QQQ"):
             for row in fixtures[underlying]["options"]:

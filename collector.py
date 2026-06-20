@@ -3,116 +3,69 @@ from __future__ import annotations
 import argparse
 import time
 
-from alpaca_client import AlpacaClient
 from config import CONFIG, Config
+from public_data import PublicDataClient
 from store import Store
 
 
-def _float(value, default=0.0):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def normalize_option(contract: dict, snapshot: dict, underlying: str) -> dict:
-    quote = snapshot.get("latestQuote") or snapshot.get("latest_quote") or {}
-    greeks = snapshot.get("greeks") or {}
-    option_type = str(
-        contract.get("type") or contract.get("option_type") or ""
-    ).lower()
-    return {
-        "underlying": underlying,
-        "symbol": contract.get("symbol") or snapshot.get("symbol") or "",
-        "option_type": option_type,
-        "strike": _float(contract.get("strike_price")),
-        "expiration": str(contract.get("expiration_date") or ""),
-        "bid": _float(quote.get("bp") or quote.get("bid_price")),
-        "ask": _float(quote.get("ap") or quote.get("ask_price")),
-        "delta": _float(greeks.get("delta")),
-        "gamma": _float(greeks.get("gamma")),
-        "theta": _float(greeks.get("theta")),
-        "vega": _float(greeks.get("vega")),
-        "iv": _float(
-            snapshot.get("impliedVolatility")
-            or snapshot.get("implied_volatility")
-        ),
-        "open_interest": int(_float(
-            snapshot.get("openInterest") or snapshot.get("open_interest")
-        )),
-        "raw": snapshot,
-    }
-
-
 def collect_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
-    client = client or AlpacaClient(cfg)
+    client = client or PublicDataClient(cfg)
     fixtures = fixtures or {}
-    errors = contracts_count = underlyings = 0
-    for symbol in cfg.watchlist:
+    errors = contracts_count = assets = 0
+    for symbol in cfg.stock_watchlist:
         try:
-            stock = fixtures.get(symbol, {}).get("stock") or client.stock_snapshot(symbol)
-            daily = stock.get("dailyBar") or stock.get("daily_bar") or {}
-            previous = stock.get("prevDailyBar") or stock.get("prev_daily_bar") or {}
-            price = _float(daily.get("c") or daily.get("close"))
-            prev = _float(previous.get("c") or previous.get("close"))
-            change = (price / prev - 1) if prev else 0.0
+            data = fixtures.get(symbol)
+            stock = data["snapshot"] if data else client.stock_snapshot(symbol)
             store.underlying(
-                symbol, price, change, _float(daily.get("v") or daily.get("volume"))
+                symbol, stock["price"], stock["change"], stock["volume"]
             )
-            contracts = (
-                fixtures.get(symbol, {}).get("contracts")
-                or client.option_contracts(symbol)
-            )
-            chain_payload = (
-                fixtures.get(symbol, {}).get("chain") or client.option_chain(symbol)
-            )
-            snapshots = chain_payload.get("snapshots") or chain_payload
-            contract_map = {x.get("symbol"): x for x in contracts}
-            for option_symbol, snapshot in snapshots.items():
-                contract = contract_map.get(option_symbol)
-                if not contract:
-                    continue
-                row = normalize_option(contract, snapshot, symbol)
+            options = data["options"] if data else client.option_chain(symbol)
+            for row in options:
                 if row["symbol"] and row["ask"] > 0:
                     store.option(row)
                     contracts_count += 1
-            underlyings += 1
+            assets += 1
+        except Exception:
+            errors += 1
+    for symbol in cfg.crypto_watchlist:
+        try:
+            data = fixtures.get(symbol)
+            crypto = data["snapshot"] if data else client.crypto_snapshot(symbol)
+            store.underlying(
+                symbol, crypto["price"], crypto["change"], crypto["volume"]
+            )
+            assets += 1
         except Exception:
             errors += 1
     store.conn.commit()
-    store.run(underlyings, contracts_count, errors)
-    return {
-        "underlyings": underlyings, "contracts": contracts_count, "errors": errors
-    }
+    store.run(assets, contracts_count, errors)
+    return {"assets": assets, "contracts": contracts_count, "errors": errors}
 
 
 def selftest() -> int:
-    cfg = Config(watchlist=("SPY",), db_path=":memory:")
+    cfg = Config(
+        stock_watchlist=("SPY",), crypto_watchlist=("BTC/USD",), db_path=":memory:"
+    )
     store = Store(":memory:")
+    option = {
+        "symbol": "SPY260717C00610000", "underlying": "SPY",
+        "option_type": "call", "strike": 610, "expiration": "2026-07-17",
+        "bid": 1.20, "ask": 1.30, "delta": 0.36, "gamma": 0.0,
+        "theta": 0.0, "vega": 0.0, "iv": 0.22,
+        "open_interest": 1200, "raw": {"source": "fixture"},
+    }
     fixtures = {
-        "SPY": {
-            "stock": {
-                "dailyBar": {"c": 600, "v": 1_000_000},
-                "prevDailyBar": {"c": 594},
-            },
-            "contracts": [{
-                "symbol": "SPY260717C00610000", "type": "call",
-                "strike_price": "610", "expiration_date": "2026-07-17",
-            }],
-            "chain": {"snapshots": {
-                "SPY260717C00610000": {
-                    "latestQuote": {"bp": 3.0, "ap": 3.2},
-                    "greeks": {
-                        "delta": 0.36, "gamma": 0.02, "theta": -0.08, "vega": 0.15,
-                    },
-                    "impliedVolatility": 0.22, "openInterest": 1200,
-                }
-            }},
-        }
+        "SPY": {"snapshot": {
+            "price": 600, "change": 0.01, "volume": 1_000_000,
+        }, "options": [option]},
+        "BTC/USD": {"snapshot": {
+            "price": 100_000, "change": 0.02, "volume": 1200,
+        }},
     }
     result = collect_once(cfg, store, fixtures=fixtures)
-    assert result == {"underlyings": 1, "contracts": 1, "errors": 0}
+    assert result == {"assets": 2, "contracts": 1, "errors": 0}
     assert store.counts()["option_snapshots"] == 1
+    assert store.counts()["underlying_snapshots"] == 2
     print("COLLECTOR SELFTEST PASSED:", result)
     store.close()
     return 0
@@ -125,19 +78,13 @@ def main() -> int:
     args = parser.parse_args()
     if args.selftest:
         return selftest()
-    if not CONFIG.configured:
-        print(
-            "Alpaca paper credentials are not configured. "
-            "Run demo.py --reset for the offline portfolio preview."
-        )
-        return 2
     store = Store(CONFIG.db_path)
     try:
         while True:
             result = collect_once(CONFIG, store)
             print(
-                f"collected {result['contracts']} option snapshots across "
-                f"{result['underlyings']} underlyings; {result['errors']} errors",
+                f"collected {result['contracts']} public option quotes across "
+                f"{result['assets']} assets; {result['errors']} errors",
                 flush=True,
             )
             if args.once:

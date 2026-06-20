@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 
 from flask import Flask, jsonify, render_template
 
-from alpaca_client import AlpacaClient
 from config import CONFIG
 from store import Store
 
@@ -35,29 +34,25 @@ def gpu_state() -> dict:
 def state() -> dict:
     store = Store(CONFIG.db_path)
     try:
-        account = None
-        positions = []
-        orders = []
-        if CONFIG.configured:
-            client = AlpacaClient(CONFIG)
-            try:
-                account = client.account()
-                positions = client.positions()
-                orders = client.orders(limit=20)
-            except Exception as exc:
-                account = {"error": str(exc)}
+        store.mark_paper_positions()
+        positions = store.open_paper_positions()
+        invested = sum(float(x["invested"]) for x in positions)
+        value = sum(float(x["current_value"]) for x in positions)
         return {
-            "mode": "PAPER ONLY",
-            "configured": CONFIG.configured,
-            "execution_enabled": CONFIG.paper_execution,
-            "account": account,
+            "mode": "LOCAL PAPER / PUBLIC DATA",
+            "configured": True,
+            "execution_enabled": CONFIG.paper_trading,
             "positions": positions,
-            "orders": orders,
+            "summary": {
+                "open_positions": len(positions),
+                "invested": invested,
+                "current_value": value,
+                "unrealized_pnl": value - invested,
+            },
             "counts": store.counts(),
             "collection_runs": store.latest("collection_runs", 8),
-            "underlyings": store.latest("underlying_snapshots", 10),
+            "underlyings": store.latest("underlying_snapshots", 14),
             "signals": store.latest("signals", 12),
-            "execution_attempts": store.latest("execution_attempts", 12),
             "gpu_runs": store.latest("gpu_runs", 5),
             "gpu": gpu_state(),
             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

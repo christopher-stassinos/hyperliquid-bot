@@ -1,30 +1,44 @@
-from alpaca_client import AlpacaClient
+from pathlib import Path
+
 from config import Config
+from public_data import PublicDataClient
 
 
-class NoNetwork:
+class GetOnlySession:
+    def get(self, *args, **kwargs):
+        class Response:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "chart": {"result": [{
+                        "indicators": {"quote": [{
+                            "close": [100.0, 101.0], "volume": [10, 11]
+                        }]}
+                    }]}
+                }
+        return Response()
+
     def post(self, *args, **kwargs):
-        raise AssertionError("network post must not be reached")
+        raise AssertionError("public-data client must never POST")
 
 
 def main() -> int:
-    try:
-        Config(trading_base="https://api.alpaca.markets").assert_paper_only()
-        raise AssertionError("live endpoint was accepted")
-    except RuntimeError:
-        pass
-    client = AlpacaClient(
-        Config(api_key="demo", secret_key="demo", paper_execution=False),
-        session=NoNetwork(),
+    client = PublicDataClient(Config(), session=GetOnlySession())
+    assert client.stock_snapshot("TEST")["price"] == 101.0
+    forbidden = (
+        "paper-api.alpaca.markets", "api.alpaca.markets/v2/orders",
+        "submit_paper_order", "client_order_id",
     )
-    try:
-        client.submit_paper_order(
-            "SPY260717C00610000", 1, 1.25, "security-test-order"
-        )
-        raise AssertionError("execution gate was bypassed")
-    except RuntimeError:
-        pass
-    print("SECURITY TEST PASSED: live endpoint and closed execution gate rejected.")
+    source_files = [
+        p for p in Path(".").glob("*.py")
+        if p.name != Path(__file__).name
+    ]
+    text = "\n".join(p.read_text(encoding="utf-8") for p in source_files)
+    for value in forbidden:
+        assert value not in text, f"forbidden broker execution surface: {value}"
+    print("SECURITY TEST PASSED: GET-only data client; no broker order surface.")
     return 0
 
 

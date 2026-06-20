@@ -1,61 +1,25 @@
 ---
-name: alpaca-options-trader
-description: Research options and submit narrowly constrained Alpaca paper orders.
+name: public-market-lab
+description: Operate and report on the local public-data paper-trading lab.
 ---
 
-# Alpaca Options Trader
+# Public Market Lab
 
-OpenClaw may research candidates and submit Alpaca **paper** orders through one
-purpose-built command. It must never construct its own broker request.
+This workspace is credential-free and simulation-only.
 
-## Research commands
+Allowed:
 
-- `python report.py`
-- `python collector.py --once`
-- `python scanner.py --once`
-- `python gpu_worker.py`
+- Run `python collector.py --once` or inspect collector health.
+- Run `python scanner.py --once` to create local simulated fills.
+- Run `python report.py`, dashboard checks, tests, and GPU experiments.
+- Summarize SQLite snapshots, signals, positions, P&L, and model runs.
 
-## Paper execution command
+Forbidden:
 
-To execute the highest-scoring unprocessed candidate:
+- Placing or preparing a real broker, exchange, sportsbook, prediction-market,
+  or wallet transaction.
+- Requesting, reading, copying, or exposing financial credentials.
+- Adding browser automation that clicks a final order or bet button.
+- Describing local paper fills as real executions.
 
-```powershell
-python openclaw_trade.py --latest
-```
-
-To execute a specific stored candidate:
-
-```powershell
-python openclaw_trade.py --signal-id SIGNAL_ID
-```
-
-This command independently checks:
-
-- the repository is pointed only at `paper-api.alpaca.markets`;
-- `ALPACA_PAPER_EXECUTION=true`;
-- the local `TRADING_DISABLED` kill-switch file is absent;
-- the market is open;
-- score, premium, quantity, position, and daily-loss limits;
-- no duplicate position, open order, or prior execution attempt exists.
-
-Every accepted or rejected attempt is written to SQLite. Do not bypass this
-command, edit the database, change environment gates, or call HTTP order APIs
-directly.
-
-## Autonomous schedule
-
-An authorized operator may schedule an isolated OpenClaw cron prompt to:
-
-1. run the collector;
-2. run the scanner;
-3. inspect the JSON report;
-4. execute `python openclaw_trade.py --latest` only when a candidate exists.
-
-OpenClaw should report the resulting broker order ID/status. It must not retry a
-processed signal because execution is idempotent.
-
-## Emergency stop
-
-Create an empty file named `TRADING_DISABLED` in the project root. All new
-execution attempts will be rejected until the file is removed by the operator.
-
+All reported positions and P&L must be labeled local paper simulation.

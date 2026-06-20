@@ -10,31 +10,34 @@ def _bool(name: str, default=False) -> bool:
 
 @dataclass
 class Config:
-    trading_base: str = "https://paper-api.alpaca.markets"
-    data_base: str = "https://data.alpaca.markets"
-    api_key: str = field(default_factory=lambda: os.getenv("ALPACA_API_KEY", ""))
-    secret_key: str = field(default_factory=lambda: os.getenv("ALPACA_SECRET_KEY", ""))
-    paper_execution: bool = field(
-        default_factory=lambda: _bool("ALPACA_PAPER_EXECUTION")
-    )
+    """Credential-free public-data and local paper-trading configuration."""
+
+    yahoo_chart_base: str = "https://query1.finance.yahoo.com/v8/finance/chart"
+    cboe_options_base: str = "https://cdn.cboe.com/api/global/delayed_quotes/options"
+    kraken_base: str = "https://api.kraken.com/0/public"
     strategy: str = field(
         default_factory=lambda: os.getenv("OPTIONS_STRATEGY", "baseline")
     )
-    watchlist: tuple[str, ...] = ("SPY", "QQQ", "IWM", "AAPL", "NVDA")
+    stock_watchlist: tuple[str, ...] = ("SPY", "QQQ", "IWM", "AAPL", "NVDA")
+    crypto_watchlist: tuple[str, ...] = ("BTC/USD", "ETH/USD", "SOL/USD")
     min_dte: int = 7
     max_dte: int = 35
     target_delta: float = 0.35
-    max_spread_pct: float = 0.15
-    min_open_interest: int = 100
+    max_spread_pct: float = 0.20
+    min_open_interest: int = 25
     max_premium_per_trade: float = 150.0
     max_open_positions: int = 4
     max_daily_loss: float = 100.0
     min_signal_score: float = 0.65
+    slippage_pct: float = 0.01
     collect_seconds: int = 300
     db_path: str = "options_lab.db"
     model_path: str = "artifacts/options_model.pt"
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 5055
+    paper_trading: bool = field(
+        default_factory=lambda: _bool("LOCAL_PAPER_TRADING", True)
+    )
     ollama_url: str = field(
         default_factory=lambda: os.getenv(
             "OLLAMA_URL", "http://127.0.0.1:11434/api/chat"
@@ -45,13 +48,16 @@ class Config:
     )
 
     @property
-    def configured(self) -> bool:
-        return bool(self.api_key and self.secret_key)
+    def watchlist(self) -> tuple[str, ...]:
+        return self.stock_watchlist
 
-    def assert_paper_only(self):
-        if self.trading_base.rstrip("/") != "https://paper-api.alpaca.markets":
-            raise RuntimeError("Live Alpaca endpoint is forbidden in this project")
+    @property
+    def configured(self) -> bool:
+        return True
+
+    @property
+    def paper_execution(self) -> bool:
+        return self.paper_trading
 
 
 CONFIG = Config()
-CONFIG.assert_paper_only()
