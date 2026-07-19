@@ -4,39 +4,44 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
+from models import MarketSnapshot, PositionSnapshot, Signal
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS collection_runs(
- id INTEGER PRIMARY KEY, ts TEXT NOT NULL, underlyings INTEGER NOT NULL,
- contracts INTEGER NOT NULL, errors INTEGER NOT NULL
+ id INTEGER PRIMARY KEY, ts TEXT NOT NULL, assets INTEGER NOT NULL,
+ snapshots INTEGER NOT NULL, errors INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS underlying_snapshots(
+CREATE TABLE IF NOT EXISTS market_snapshots(
  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
- price REAL NOT NULL, daily_change REAL NOT NULL, volume REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS option_snapshots(
- id INTEGER PRIMARY KEY, ts TEXT NOT NULL, underlying TEXT NOT NULL,
- symbol TEXT NOT NULL, option_type TEXT, strike REAL, expiration TEXT,
- bid REAL, ask REAL, delta REAL, gamma REAL, theta REAL, vega REAL,
- iv REAL, open_interest INTEGER, raw_json TEXT
+ mark_price REAL NOT NULL, mid_price REAL NOT NULL, oracle_price REAL NOT NULL,
+ prev_day_price REAL NOT NULL, daily_change REAL NOT NULL, funding REAL NOT NULL,
+ premium REAL NOT NULL, open_interest REAL NOT NULL, day_notional_volume REAL NOT NULL,
+ bid REAL NOT NULL, ask REAL NOT NULL, spread_pct REAL NOT NULL,
+ sz_decimals INTEGER NOT NULL, max_leverage INTEGER NOT NULL, raw_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS signals(
- id INTEGER PRIMARY KEY, ts TEXT NOT NULL, underlying TEXT NOT NULL,
- option_symbol TEXT NOT NULL, action TEXT NOT NULL, score REAL NOT NULL,
- premium REAL NOT NULL, quantity INTEGER NOT NULL, thesis TEXT NOT NULL,
- strategy TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'CANDIDATE'
+ id INTEGER PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
+ action TEXT NOT NULL, side TEXT NOT NULL, score REAL NOT NULL,
+ reference_price REAL NOT NULL, size REAL NOT NULL, leverage INTEGER NOT NULL,
+ thesis TEXT NOT NULL, strategy TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'CANDIDATE',
+ order_id TEXT, response_json TEXT
+);
+CREATE TABLE IF NOT EXISTS execution_events(
+ id INTEGER PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
+ action TEXT NOT NULL, status TEXT NOT NULL, detail_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS live_positions(
+ id INTEGER PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
+ side TEXT NOT NULL, size REAL NOT NULL, entry_price REAL NOT NULL,
+ mark_price REAL NOT NULL, position_value REAL NOT NULL, margin_used REAL NOT NULL,
+ unrealized_pnl REAL NOT NULL, leverage_type TEXT NOT NULL,
+ leverage_value REAL NOT NULL, status TEXT NOT NULL DEFAULT 'OPEN'
 );
 CREATE TABLE IF NOT EXISTS gpu_runs(
  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, device TEXT NOT NULL,
  rows INTEGER NOT NULL, epochs INTEGER NOT NULL, loss REAL NOT NULL,
  artifact TEXT NOT NULL, status TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS paper_positions(
- id INTEGER PRIMARY KEY, opened_at TEXT NOT NULL, signal_id INTEGER NOT NULL UNIQUE,
- underlying TEXT NOT NULL, option_symbol TEXT NOT NULL UNIQUE, side TEXT NOT NULL,
- quantity INTEGER NOT NULL, entry_price REAL NOT NULL, current_price REAL NOT NULL,
- invested REAL NOT NULL, current_value REAL NOT NULL, unrealized_pnl REAL NOT NULL,
- status TEXT NOT NULL DEFAULT 'OPEN'
 );
 """
 
@@ -51,115 +56,135 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
 
-    def run(self, underlyings: int, contracts: int, errors: int):
+    def run(self, assets: int, snapshots: int, errors: int):
         self.conn.execute(
-            "INSERT INTO collection_runs(ts,underlyings,contracts,errors) VALUES(?,?,?,?)",
-            (now(), underlyings, contracts, errors),
+            "INSERT INTO collection_runs(ts,assets,snapshots,errors) VALUES(?,?,?,?)",
+            (now(), assets, snapshots, errors),
         )
         self.conn.commit()
 
-    def underlying(self, symbol: str, price: float, change: float, volume: float):
+    def market(self, snapshot: MarketSnapshot, raw: dict | None = None):
         self.conn.execute(
-            """INSERT INTO underlying_snapshots(ts,symbol,price,daily_change,volume)
-            VALUES(?,?,?,?,?)""", (now(), symbol, price, change, volume),
-        )
-
-    def option(self, row: dict):
-        self.conn.execute(
-            """INSERT INTO option_snapshots(ts,underlying,symbol,option_type,
-            strike,expiration,bid,ask,delta,gamma,theta,vega,iv,open_interest,raw_json)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO market_snapshots(
+            ts,symbol,mark_price,mid_price,oracle_price,prev_day_price,daily_change,
+            funding,premium,open_interest,day_notional_volume,bid,ask,spread_pct,
+            sz_decimals,max_leverage,raw_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                now(), row["underlying"], row["symbol"], row["option_type"],
-                row["strike"], row["expiration"], row["bid"], row["ask"],
-                row["delta"], row["gamma"], row["theta"], row["vega"],
-                row["iv"], row["open_interest"],
-                json.dumps(row.get("raw", {}), separators=(",", ":")),
+                now(),
+                snapshot.symbol,
+                snapshot.mark_price,
+                snapshot.mid_price,
+                snapshot.oracle_price,
+                snapshot.prev_day_price,
+                snapshot.daily_change,
+                snapshot.funding,
+                snapshot.premium,
+                snapshot.open_interest,
+                snapshot.day_notional_volume,
+                snapshot.bid,
+                snapshot.ask,
+                snapshot.spread_pct,
+                snapshot.sz_decimals,
+                snapshot.max_leverage,
+                json.dumps(raw or snapshot.__dict__, separators=(",", ":")),
             ),
         )
 
-    def signal(self, signal):
+    def signal(self, signal: Signal):
         self.conn.execute(
-            """INSERT INTO signals(ts,underlying,option_symbol,action,score,premium,
-            quantity,thesis,strategy) VALUES(?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO signals(
+            ts,symbol,action,side,score,reference_price,size,leverage,thesis,strategy)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
             (
-                now(), signal.underlying, signal.option_symbol, signal.action,
-                signal.score, signal.premium, signal.quantity, signal.thesis,
+                now(),
+                signal.symbol,
+                signal.action,
+                signal.side,
+                signal.score,
+                signal.reference_price,
+                signal.size,
+                signal.leverage,
+                signal.thesis,
                 signal.strategy,
             ),
         )
         self.conn.commit()
 
-    def paper_fill(self, signal_id: int, signal, fill_price: float):
-        invested = fill_price * 100 * signal.quantity
+    def record_execution(self, signal_id: int, symbol: str, action: str, response: dict):
+        statuses = (((response or {}).get("response") or {}).get("data") or {}).get("statuses") or []
+        order_id = None
+        status = "submitted"
+        if statuses:
+            first = statuses[0]
+            if "resting" in first:
+                order_id = str(first["resting"].get("oid"))
+                status = "resting"
+            elif "filled" in first:
+                order_id = str(first["filled"].get("oid") or "") or None
+                status = "filled"
+            elif "error" in first:
+                status = f"error:{first['error']}"
         self.conn.execute(
-            """INSERT INTO paper_positions(
-            opened_at,signal_id,underlying,option_symbol,side,quantity,entry_price,
-            current_price,invested,current_value,unrealized_pnl,status)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN')""",
-            (
-                now(), signal_id, signal.underlying, signal.option_symbol,
-                signal.action, signal.quantity, fill_price, fill_price,
-                invested, invested, 0.0,
-            ),
+            "UPDATE signals SET status=?, order_id=?, response_json=? WHERE id=?",
+            (status.upper(), order_id, json.dumps(response, separators=(",", ":")), signal_id),
         )
         self.conn.execute(
-            "UPDATE signals SET status='PAPER_FILLED' WHERE id=?", (signal_id,)
+            "INSERT INTO execution_events(ts,symbol,action,status,detail_json) VALUES(?,?,?,?,?)",
+            (now(), symbol, action, status.upper(), json.dumps(response, separators=(",", ":"))),
         )
         self.conn.commit()
 
-    def open_paper_positions(self) -> list[dict]:
+    def sync_positions(self, positions: list[PositionSnapshot]):
+        self.conn.execute("DELETE FROM live_positions")
+        for position in positions:
+            self.conn.execute(
+                """INSERT INTO live_positions(
+                ts,symbol,side,size,entry_price,mark_price,position_value,margin_used,
+                unrealized_pnl,leverage_type,leverage_value,status)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    now(),
+                    position.symbol,
+                    position.side,
+                    position.size,
+                    position.entry_price,
+                    position.mark_price,
+                    position.position_value,
+                    position.margin_used,
+                    position.unrealized_pnl,
+                    position.leverage_type,
+                    position.leverage_value,
+                    position.status,
+                ),
+            )
+        self.conn.commit()
+
+    def open_positions(self) -> list[dict]:
         return [
-            dict(r) for r in self.conn.execute(
-                "SELECT * FROM paper_positions WHERE status='OPEN' ORDER BY id DESC"
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT * FROM live_positions WHERE status='OPEN' ORDER BY symbol"
             )
         ]
 
-    def open_option_symbols(self) -> set[str]:
-        return {
-            r[0] for r in self.conn.execute(
-                "SELECT option_symbol FROM paper_positions WHERE status='OPEN'"
-            )
-        }
-
-    def mark_paper_positions(self):
-        positions = self.open_paper_positions()
-        for position in positions:
-            quote = self.conn.execute(
-                """SELECT bid,ask FROM option_snapshots WHERE symbol=?
-                ORDER BY id DESC LIMIT 1""", (position["option_symbol"],)
-            ).fetchone()
-            if not quote:
-                continue
-            bid, ask = float(quote["bid"] or 0), float(quote["ask"] or 0)
-            mark = (bid + ask) / 2 if bid and ask else bid or ask
-            current = mark * 100 * position["quantity"]
-            pnl = current - position["invested"]
-            self.conn.execute(
-                """UPDATE paper_positions SET current_price=?,current_value=?,
-                unrealized_pnl=? WHERE id=?""",
-                (mark, current, pnl, position["id"]),
-            )
-        self.conn.commit()
-
-    def gpu_run(self, device, rows, epochs, loss, artifact, status="complete"):
-        self.conn.execute(
-            """INSERT INTO gpu_runs(ts,device,rows,epochs,loss,artifact,status)
-            VALUES(?,?,?,?,?,?,?)""",
-            (now(), device, rows, epochs, loss, artifact, status),
-        )
-        self.conn.commit()
+    def open_position_symbols(self) -> set[str]:
+        return {r[0] for r in self.conn.execute("SELECT symbol FROM live_positions WHERE status='OPEN'")}
 
     def latest(self, table: str, limit=20) -> list[dict]:
         allowed = {
-            "collection_runs", "underlying_snapshots", "option_snapshots",
-            "signals", "gpu_runs",
-            "paper_positions",
+            "collection_runs",
+            "market_snapshots",
+            "signals",
+            "execution_events",
+            "live_positions",
+            "gpu_runs",
         }
         if table not in allowed:
             raise ValueError("invalid table")
         return [
-            dict(r) for r in self.conn.execute(
+            dict(r)
+            for r in self.conn.execute(
                 f"SELECT * FROM {table} ORDER BY id DESC LIMIT ?", (limit,)
             )
         ]
@@ -167,9 +192,12 @@ class Store:
     def counts(self) -> dict:
         result = {}
         for table in (
-            "collection_runs", "underlying_snapshots", "option_snapshots",
-            "signals", "gpu_runs",
-            "paper_positions",
+            "collection_runs",
+            "market_snapshots",
+            "signals",
+            "execution_events",
+            "live_positions",
+            "gpu_runs",
         ):
             result[table] = self.conn.execute(
                 f"SELECT COUNT(*) FROM {table}"
@@ -182,9 +210,10 @@ class Store:
 
     def training_rows(self) -> list[dict]:
         rows = [
-            dict(r) for r in self.conn.execute(
-                """SELECT symbol,ts,price,daily_change,volume
-                FROM underlying_snapshots ORDER BY symbol,id"""
+            dict(r)
+            for r in self.conn.execute(
+                """SELECT symbol,ts,mark_price,daily_change,day_notional_volume
+                FROM market_snapshots ORDER BY symbol,id"""
             )
         ]
         result = []
@@ -193,19 +222,22 @@ class Store:
             by_symbol.setdefault(row["symbol"], []).append(row)
         for series in by_symbol.values():
             for current, future in zip(series, series[1:]):
-                result.append({
-                    "price": float(current["price"]),
-                    "daily_change": float(current["daily_change"]),
-                    "volume": float(current["volume"]),
-                    "target": float(future["price"] > current["price"]),
-                })
+                result.append(
+                    {
+                        "price": float(current["mark_price"]),
+                        "daily_change": float(current["daily_change"]),
+                        "volume": float(current["day_notional_volume"]),
+                        "target": float(future["mark_price"] > current["mark_price"]),
+                    }
+                )
         return result
 
     def training_readiness(self) -> dict:
         symbols = [
-            dict(r) for r in self.conn.execute(
+            dict(r)
+            for r in self.conn.execute(
                 """SELECT symbol,COUNT(*) AS snapshots,MIN(ts) AS first_ts,
-                MAX(ts) AS last_ts FROM underlying_snapshots
+                MAX(ts) AS last_ts FROM market_snapshots
                 GROUP BY symbol ORDER BY symbol"""
             )
         ]
@@ -219,6 +251,14 @@ class Store:
             "recommended_labeled_rows": 500,
             "ready": labeled_rows >= 64,
         }
+
+    def gpu_run(self, device, rows, epochs, loss, artifact, status="complete"):
+        self.conn.execute(
+            """INSERT INTO gpu_runs(ts,device,rows,epochs,loss,artifact,status)
+            VALUES(?,?,?,?,?,?,?)""",
+            (now(), device, rows, epochs, loss, artifact, status),
+        )
+        self.conn.commit()
 
     def close(self):
         self.conn.close()

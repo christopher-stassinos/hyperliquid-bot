@@ -15,5 +15,5 @@ jobs:
       - run: python collector.py --selftest
       - run: python scanner.py --selftest
       - run: python security_test.py
-      - run: python -c "import dashboard; dashboard.CONFIG.db_path=':memory:'; s=dashboard.state(); assert s['mode']=='LOCAL PAPER / PUBLIC DATA'"
+      - run: python -c "import dashboard; dashboard.CONFIG.db_path=':memory:'; s=dashboard.state(); assert s['mode']=='HYPERLIQUID FUTURES'"
       - run: python gpu_worker.py --selftest

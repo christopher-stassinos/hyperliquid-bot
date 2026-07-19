@@ -3,41 +3,59 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+from hyperliquid.utils import constants
 
-def _bool(name: str, default=False) -> bool:
+
+def _bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).lower() in {"1", "true", "yes", "on"}
+
+
+def _csv(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    return tuple(part.strip().upper() for part in raw.split(",") if part.strip())
 
 
 @dataclass
 class Config:
-    """Credential-free public-data and local paper-trading configuration."""
+    """Hyperliquid futures collector + execution configuration."""
 
-    yahoo_chart_base: str = "https://query1.finance.yahoo.com/v8/finance/chart"
-    cboe_options_base: str = "https://cdn.cboe.com/api/global/delayed_quotes/options"
-    kraken_base: str = "https://api.kraken.com/0/public"
+    hyperliquid_use_testnet: bool = field(
+        default_factory=lambda: _bool("HYPERLIQUID_USE_TESTNET", False)
+    )
+    hyperliquid_account_address: str = field(
+        default_factory=lambda: os.getenv("HYPERLIQUID_ACCOUNT_ADDRESS", "").strip().lower()
+    )
+    hyperliquid_secret_key: str = field(
+        default_factory=lambda: os.getenv("HYPERLIQUID_SECRET_KEY", "").strip()
+    )
+    hyperliquid_live_trading: bool = field(
+        default_factory=lambda: _bool("HYPERLIQUID_LIVE_TRADING", False)
+    )
     strategy: str = field(
-        default_factory=lambda: os.getenv("OPTIONS_STRATEGY", "baseline")
+        default_factory=lambda: os.getenv("HYPERLIQUID_STRATEGY", "baseline")
     )
-    stock_watchlist: tuple[str, ...] = ("SPY", "QQQ", "IWM", "AAPL", "NVDA")
-    crypto_watchlist: tuple[str, ...] = ("BTC/USD", "ETH/USD", "SOL/USD")
-    min_dte: int = 7
-    max_dte: int = 35
-    target_delta: float = 0.35
-    max_spread_pct: float = 0.20
-    min_open_interest: int = 25
-    max_premium_per_trade: float = 150.0
-    max_open_positions: int = 4
-    max_daily_loss: float = 100.0
-    min_signal_score: float = 0.65
-    slippage_pct: float = 0.01
-    collect_seconds: int = 300
-    db_path: str = "options_lab.db"
-    model_path: str = "artifacts/options_model.pt"
-    dashboard_host: str = "127.0.0.1"
-    dashboard_port: int = 5055
-    paper_trading: bool = field(
-        default_factory=lambda: _bool("LOCAL_PAPER_TRADING", True)
+    perp_watchlist: tuple[str, ...] = field(
+        default_factory=lambda: _csv("HYPERLIQUID_PERP_WATCHLIST", ("BTC", "ETH", "SOL"))
     )
+    min_daily_change_pct: float = float(os.getenv("MIN_DAILY_CHANGE_PCT", "0.004"))
+    max_abs_funding_rate: float = float(os.getenv("MAX_ABS_FUNDING_RATE", "0.0015"))
+    min_open_interest: float = float(os.getenv("MIN_OPEN_INTEREST", "1000000"))
+    min_day_notional_volume: float = float(os.getenv("MIN_DAY_NOTIONAL_VOLUME", "50000000"))
+    max_spread_pct: float = float(os.getenv("MAX_SPREAD_PCT", "0.0015"))
+    trade_size_usd: float = float(os.getenv("TRADE_SIZE_USD", "150"))
+    max_position_notional_usd: float = float(os.getenv("MAX_POSITION_NOTIONAL_USD", "500"))
+    default_leverage: int = int(os.getenv("DEFAULT_LEVERAGE", "3"))
+    max_open_positions: int = int(os.getenv("MAX_OPEN_POSITIONS", "4"))
+    max_daily_loss: float = float(os.getenv("MAX_DAILY_LOSS", "150"))
+    min_signal_score: float = float(os.getenv("MIN_SIGNAL_SCORE", "0.65"))
+    slippage_pct: float = float(os.getenv("ORDER_SLIPPAGE_PCT", "0.01"))
+    collect_seconds: int = int(os.getenv("COLLECT_SECONDS", "30"))
+    db_path: str = os.getenv("DB_PATH", "hyperliquid_futures.db")
+    model_path: str = os.getenv("MODEL_PATH", "artifacts/hyperliquid_model.pt")
+    dashboard_host: str = os.getenv("DASHBOARD_HOST", "127.0.0.1")
+    dashboard_port: int = int(os.getenv("DASHBOARD_PORT", "5055"))
     ollama_url: str = field(
         default_factory=lambda: os.getenv(
             "OLLAMA_URL", "http://127.0.0.1:11434/api/chat"
@@ -48,16 +66,20 @@ class Config:
     )
 
     @property
-    def watchlist(self) -> tuple[str, ...]:
-        return self.stock_watchlist
+    def hyperliquid_base_url(self) -> str:
+        return (
+            constants.TESTNET_API_URL
+            if self.hyperliquid_use_testnet
+            else constants.MAINNET_API_URL
+        )
 
     @property
     def configured(self) -> bool:
-        return True
+        return bool(self.hyperliquid_account_address and self.hyperliquid_secret_key)
 
     @property
-    def paper_execution(self) -> bool:
-        return self.paper_trading
+    def execution_enabled(self) -> bool:
+        return self.configured and self.hyperliquid_live_trading
 
 
 CONFIG = Config()

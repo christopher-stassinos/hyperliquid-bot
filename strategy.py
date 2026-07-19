@@ -1,4 +1,4 @@
-"""Swappable options research strategies. No strategy can submit an order."""
+"""Swappable Hyperliquid perp strategies."""
 
 from __future__ import annotations
 
@@ -7,65 +7,77 @@ import json
 import requests
 
 from config import Config
-from models import OptionQuote, Signal
+from models import MarketSnapshot, Signal
 
 
 class Strategy:
-    def decide(
-        self, underlying: str, price: float, daily_change: float,
-        chain: list[OptionQuote],
-    ) -> Signal | None:
+    def decide(self, snapshot: MarketSnapshot) -> Signal | None:
         raise NotImplementedError
 
 
 class BaselineStrategy(Strategy):
-    """Transparent momentum + liquidity screen; research baseline, not alpha."""
+    """Transparent perp momentum + liquidity screen."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
 
-    def decide(self, underlying, price, daily_change, chain):
-        direction = "call" if daily_change > 0.003 else "put" if daily_change < -0.003 else ""
-        if not direction:
+    def decide(self, snapshot: MarketSnapshot) -> Signal | None:
+        if snapshot.spread_pct > self.cfg.max_spread_pct:
             return None
-        candidates = [
-            q for q in chain
-            if q.option_type == direction
-            and q.ask > 0
-            and q.ask * 100 <= self.cfg.max_premium_per_trade
-            and q.spread_pct <= self.cfg.max_spread_pct
-            and q.open_interest >= self.cfg.min_open_interest
-        ]
-        if not candidates:
+        if snapshot.open_interest < self.cfg.min_open_interest:
             return None
-        target = self.cfg.target_delta if direction == "call" else -self.cfg.target_delta
-        quote = min(candidates, key=lambda q: abs(q.delta - target))
-        liquidity = min(1.0, quote.open_interest / 1000)
-        momentum = min(1.0, abs(daily_change) / 0.02)
-        spread_quality = max(0.0, 1 - quote.spread_pct / self.cfg.max_spread_pct)
-        score = 0.45 * momentum + 0.30 * liquidity + 0.25 * spread_quality
+        if snapshot.day_notional_volume < self.cfg.min_day_notional_volume:
+            return None
+        if abs(snapshot.funding) > self.cfg.max_abs_funding_rate:
+            return None
+        if abs(snapshot.daily_change) < self.cfg.min_daily_change_pct:
+            return None
+
+        side = "LONG" if snapshot.daily_change > 0 else "SHORT"
+        momentum = min(1.0, abs(snapshot.daily_change) / 0.03)
+        liquidity = min(1.0, snapshot.day_notional_volume / 500_000_000)
+        spread_quality = max(0.0, 1 - snapshot.spread_pct / self.cfg.max_spread_pct)
+        funding_quality = max(
+            0.0,
+            1 - abs(snapshot.funding) / max(self.cfg.max_abs_funding_rate, 1e-9),
+        )
+        score = (
+            0.40 * momentum
+            + 0.30 * liquidity
+            + 0.20 * spread_quality
+            + 0.10 * funding_quality
+        )
+        leverage = min(self.cfg.default_leverage, snapshot.max_leverage)
+        size = round(self.cfg.trade_size_usd / snapshot.mark_price, snapshot.sz_decimals)
+        if size <= 0:
+            return None
         return Signal(
-            underlying, quote.symbol, f"BUY_{direction.upper()}", score,
-            quote.ask * 100, 1,
-            (
-                f"{underlying} daily move {daily_change:.2%}; "
-                f"delta {quote.delta:.2f}, IV {quote.iv:.1%}, "
-                f"spread {quote.spread_pct:.1%}, OI {quote.open_interest}."
+            symbol=snapshot.symbol,
+            action=f"OPEN_{side}",
+            side=side,
+            score=score,
+            reference_price=snapshot.mark_price,
+            size=size,
+            leverage=leverage,
+            thesis=(
+                f"{snapshot.symbol} daily move {snapshot.daily_change:.2%}; "
+                f"funding {snapshot.funding:.4%}; "
+                f"spread {snapshot.spread_pct:.3%}; "
+                f"OI {snapshot.open_interest:,.0f}; "
+                f"day volume ${snapshot.day_notional_volume:,.0f}."
             ),
-            "baseline",
+            strategy="baseline",
         )
 
 
 class LocalLLMResearchStrategy(BaselineStrategy):
-    """GPU-backed explanation/ranking layer; deterministic filters remain primary."""
-
-    def decide(self, underlying, price, daily_change, chain):
-        signal = super().decide(underlying, price, daily_change, chain)
+    def decide(self, snapshot: MarketSnapshot) -> Signal | None:
+        signal = super().decide(snapshot)
         if not signal:
             return None
         prompt = {
-            "underlying": underlying, "price": price,
-            "daily_change": daily_change, "candidate": signal.__dict__,
+            "snapshot": snapshot.__dict__,
+            "candidate": signal.__dict__,
         }
         try:
             response = requests.post(
@@ -80,7 +92,7 @@ class LocalLLMResearchStrategy(BaselineStrategy):
                             "role": "system",
                             "content": (
                                 "Return strict JSON with keys confidence and note. "
-                                "This is paper-options research; never suggest live execution."
+                                "This is a Hyperliquid futures bot; comment on execution quality and risk only."
                             ),
                         },
                         {"role": "user", "content": json.dumps(prompt)},
@@ -92,10 +104,10 @@ class LocalLLMResearchStrategy(BaselineStrategy):
             parsed = json.loads(response.json()["message"]["content"])
             confidence = min(max(float(parsed["confidence"]), 0.0), 1.0)
             signal.score = 0.7 * signal.score + 0.3 * confidence
-            signal.thesis += f" GPU research note: {str(parsed['note'])[:240]}"
+            signal.thesis += f" LLM note: {str(parsed['note'])[:240]}"
             signal.strategy = "local_gpu_llm"
         except Exception:
-            signal.thesis += " GPU research unavailable; deterministic score retained."
+            signal.thesis += " LLM unavailable; deterministic score retained."
         return signal
 
 
@@ -103,4 +115,3 @@ def build_strategy(cfg: Config) -> Strategy:
     if cfg.strategy == "local_gpu_llm":
         return LocalLLMResearchStrategy(cfg)
     return BaselineStrategy(cfg)
-

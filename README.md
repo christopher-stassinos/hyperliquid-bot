@@ -1,42 +1,38 @@
-# public_market_lab
+# hyperliquid_futures_lab
 
 [![CI](https://github.com/christopher-stassinos/alpaca_options_lab/actions/workflows/ci.yml/badge.svg)](https://github.com/christopher-stassinos/alpaca_options_lab/actions/workflows/ci.yml)
 
-A local-first, GPU-assisted market research and paper-trading lab. The GitHub
-repository keeps its original portfolio URL, but the runtime no longer depends
-on Alpaca or any brokerage account.
+A local-first Hyperliquid perpetual futures bot with live execution support, SQLite telemetry, a deterministic baseline strategy, and a local Flask dashboard.
 
 ## What it does
 
-- Collects credential-free stock data from Yahoo public endpoints and delayed
-  option chains from Cboe's public endpoint.
-- Collects BTC, ETH, and SOL ticker data from Kraken's public API.
-- Stores time-series snapshots locally in SQLite.
-- Screens options with transparent momentum, liquidity, spread, delta, and
-  premium constraints.
-- Simulates pessimistic fills in a local paper ledger and shows exact invested
-  capital, current value, and unrealized P&L.
-- Trains a compact CUDA model on accumulated time-ordered snapshots.
-- Offers a swappable deterministic or local Ollama research strategy.
-- Displays data health, candidates, paper positions, P&L, and GPU telemetry in
-  a local Flask dashboard.
+- Pulls perp metadata, L2 books, mark/oracle pricing, funding, open interest, and day notional volume from Hyperliquid.
+- Scores BTC/ETH/SOL perpetuals with a transparent momentum + liquidity + spread strategy.
+- Submits real Hyperliquid market orders when a signal passes risk checks and live trading is explicitly enabled.
+- Syncs actual account positions from Hyperliquid into SQLite for dashboarding and reports.
+- Keeps the existing local GPU worker and training path for offline experimentation over collected perp snapshots.
 
 ## Safety model
 
-There is no broker client in this repository. The public data adapter has only
-GET requests. It contains no order endpoint, wallet support, API credentials,
-or live-trading switch.
+Execution is hard-gated behind **both** of these conditions:
 
-Every fill exists only in the local `paper_positions` SQLite table. The
-security test scans the Python source for forbidden broker-order surfaces.
+1. `HYPERLIQUID_ACCOUNT_ADDRESS` and `HYPERLIQUID_SECRET_KEY` are configured.
+2. `HYPERLIQUID_LIVE_TRADING=true` is set explicitly.
 
-Public feeds can be delayed, incomplete, rate-limited, or changed by their
-operators. This project is for research and portfolio demonstration, not
-investment advice or production execution.
+If either is missing, the bot still collects data and generates signals, but it will not submit orders.
+
+## Environment
+
+Copy `.env.example` into your own environment and set:
+
+- `HYPERLIQUID_ACCOUNT_ADDRESS` to the master wallet address you trade with.
+- `HYPERLIQUID_SECRET_KEY` to the private key for that wallet or approved API wallet.
+- `HYPERLIQUID_USE_TESTNET=true` if you want testnet.
+- `HYPERLIQUID_LIVE_TRADING=true` only when you intentionally want order submission enabled.
 
 ## Run
 
-```powershell
+```bash
 python -m pip install -r requirements.txt
 python collector.py --once
 python scanner.py --once
@@ -47,88 +43,36 @@ Open <http://127.0.0.1:5055>.
 
 For continuous collection:
 
-```powershell
+```bash
 python collector.py
 ```
 
-Or launch the collector and dashboard together:
-
-```powershell
-.\run.ps1
-```
-
-No account, KYC, wallet, secret, or `.env` file is required.
-
 ## Offline demo
 
-```powershell
+```bash
 python demo.py --reset
 python dashboard.py
 ```
 
-The demo seeds synthetic snapshots, opens local simulated option positions, and
-runs the GPU worker.
-
-## GPU worker
-
-```powershell
-python -m pip install -r requirements-gpu.txt
-python gpu_worker.py --selftest
-python gpu_worker.py --readiness
-python gpu_worker.py --epochs 200
-```
-
-The GPU self-test uses synthetic rows and proves CUDA/PyTorch execution only.
-Real training requires at least 64 labeled, time-separated underlying rows;
-500+ are recommended for the first useful experiment. With eight assets and a
-five-minute collection interval, 64 rows takes about 45 minutes and 500 rows
-takes roughly 5.5 hours.
-
-The Mac mini can collect into SQLite continuously. The RTX workstation can
-receive a consistent copy of that database and train locally. Stored memory
-remains in the SQLite database and model artifacts, not inside the GPU.
-
-Create a safe SQLite snapshot while the collector is running:
-
-```powershell
-python -c "import sqlite3; s=sqlite3.connect('options_lab.db'); d=sqlite3.connect('options_lab.snapshot.db'); s.backup(d); d.close(); s.close()"
-```
-
-Transfer `options_lab.snapshot.db` to the GPU server, rename it to
-`options_lab.db` inside the project directory, then run readiness and training.
+The demo seeds synthetic Hyperliquid-style perp snapshots, simulates an execution response, and runs the GPU worker.
 
 ## Tests
 
-```powershell
+```bash
 python collector.py --selftest
 python scanner.py --selftest
 python security_test.py
 python gpu_worker.py --selftest
 ```
 
-The self-tests are offline. A separate bounded `python collector.py --once`
-checks the current public endpoints.
-
-## Architecture
-
-```text
-Yahoo public stocks/options ----\
-                                 -> SQLite -> strategy -> risk -> local paper ledger
-Kraken public crypto -----------/                         |
-                                                          v
-Mac mini collector -> dataset copy -> RTX training -> dashboard/OpenClaw reports
-```
-
 ## Current limitations
 
-- Yahoo's chart endpoint is an unofficial public interface and may change.
-- Cboe option-chain payloads are delayed and can be several megabytes each.
-- Kraken supplies crypto spot data, not equity options.
-- The baseline strategy is plumbing for experimentation, not demonstrated edge.
-- Real-money execution is intentionally absent.
+- The baseline strategy is intentionally simple plumbing, not proven alpha.
+- This repo submits market orders only; it does not yet manage stop-loss / take-profit legs.
+- Hyperliquid account setup, margin, and API-wallet hygiene remain the operator's responsibility.
+- The dashboard is telemetry-oriented, not a full execution console.
 
 ## Public source documentation
 
-- [Yahoo Finance](https://finance.yahoo.com/)
-- [Cboe delayed quotes](https://www.cboe.com/delayed_quotes/)
-- [Kraken public REST API](https://docs.kraken.com/api/docs/rest-api/get-ticker-information/)
+- [Hyperliquid API docs](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api)
+- [Hyperliquid Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk)

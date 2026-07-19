@@ -1,140 +1,137 @@
-"""No-auth public market-data adapters.
-
-The sources are intentionally read-only. This module has no POST method, no
-wallet integration, and no broker order endpoint.
-"""
+"""Hyperliquid market-data and execution adapter."""
 
 from __future__ import annotations
 
-import math
-import re
-from datetime import date, datetime, timezone
-from urllib.parse import quote
+from typing import Any
 
-import requests
+import eth_account
+from eth_account.signers.local import LocalAccount
+from hyperliquid.exchange import Exchange
+from hyperliquid.info import Info
 
 from config import Config
+from models import MarketSnapshot, PositionSnapshot
 
 
-class PublicDataClient:
-    def __init__(self, cfg: Config, session=requests):
+class HyperliquidClient:
+    def __init__(self, cfg: Config, info: Info | None = None, exchange: Exchange | None = None):
         self.cfg = cfg
-        self.session = session
-        self.headers = {
-            "Accept": "application/json",
-            "User-Agent": "Mozilla/5.0 options-research-lab/1.0",
+        self.info = info or Info(cfg.hyperliquid_base_url, skip_ws=True)
+        self.exchange = exchange
+        self._meta_lookup: dict[str, dict[str, Any]] = {}
+        for item in self.info.meta()["universe"]:
+            self._meta_lookup[item["name"]] = item
+
+    @property
+    def execution_enabled(self) -> bool:
+        return self.exchange is not None and self.cfg.execution_enabled
+
+    @classmethod
+    def from_config(cls, cfg: Config) -> "HyperliquidClient":
+        info = Info(cfg.hyperliquid_base_url, skip_ws=True)
+        exchange = None
+        if cfg.configured:
+            account: LocalAccount = eth_account.Account.from_key(cfg.hyperliquid_secret_key)
+            exchange = Exchange(
+                account,
+                cfg.hyperliquid_base_url,
+                account_address=cfg.hyperliquid_account_address,
+            )
+        return cls(cfg, info=info, exchange=exchange)
+
+    def _asset_ctx(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        meta, contexts = self.info.meta_and_asset_ctxs()
+        universe = {
+            item["name"]: item
+            for item in meta["universe"]
+            if not item.get("isDelisted")
         }
-
-    def _get(self, url: str, params=None) -> dict:
-        response = self.session.get(
-            url, params=params, headers=self.headers, timeout=20
-        )
-        response.raise_for_status()
-        return response.json()
-
-    def stock_snapshot(self, symbol: str) -> dict:
-        payload = self._get(
-            f"{self.cfg.yahoo_chart_base}/{quote(symbol)}",
-            {"range": "5d", "interval": "1d", "events": "div,splits"},
-        )
-        result = payload["chart"]["result"][0]
-        quote_row = result["indicators"]["quote"][0]
-        closes = [float(x) for x in quote_row.get("close", []) if x is not None]
-        volumes = [float(x) for x in quote_row.get("volume", []) if x is not None]
-        if not closes:
-            raise ValueError(f"no public quote for {symbol}")
-        price = closes[-1]
-        previous = closes[-2] if len(closes) > 1 else price
-        return {
-            "symbol": symbol,
-            "price": price,
-            "previous_close": previous,
-            "change": price / previous - 1 if previous else 0.0,
-            "volume": volumes[-1] if volumes else 0.0,
-            "source": "yahoo_public",
-            "raw": result,
+        ctx_map = {
+            item["name"]: context
+            for item, context in zip(meta["universe"], contexts)
+            if item["name"] in universe
         }
+        return universe, ctx_map
 
-    def option_chain(self, underlying: str) -> list[dict]:
-        payload = self._get(
-            f"{self.cfg.cboe_options_base}/{quote(underlying)}.json"
+    def market_snapshot(self, symbol: str) -> MarketSnapshot:
+        universe, ctx_map = self._asset_ctx()
+        meta = universe[symbol]
+        ctx = ctx_map[symbol]
+        book = self.info.l2_snapshot(symbol)
+        bids = book["levels"][0]
+        asks = book["levels"][1]
+        bid = float(bids[0]["px"]) if bids else float(ctx.get("midPx") or 0)
+        ask = float(asks[0]["px"]) if asks else float(ctx.get("midPx") or 0)
+        mark = float(ctx.get("markPx") or ctx.get("midPx") or 0)
+        mid = float(ctx.get("midPx") or mark)
+        prev_day = float(ctx.get("prevDayPx") or mark)
+        spread_pct = ((ask - bid) / mid) if bid and ask and mid else 0.0
+        return MarketSnapshot(
+            symbol=symbol,
+            mark_price=mark,
+            mid_price=mid,
+            oracle_price=float(ctx.get("oraclePx") or mark),
+            prev_day_price=prev_day,
+            daily_change=(mark / prev_day - 1) if prev_day else 0.0,
+            funding=float(ctx.get("funding") or 0.0),
+            premium=float(ctx.get("premium") or 0.0),
+            open_interest=float(ctx.get("openInterest") or 0.0),
+            day_notional_volume=float(ctx.get("dayNtlVlm") or 0.0),
+            bid=bid,
+            ask=ask,
+            spread_pct=spread_pct,
+            sz_decimals=int(meta["szDecimals"]),
+            max_leverage=int(meta.get("maxLeverage") or 1),
         )
-        data = payload.get("data") or {}
-        rows = []
-        for item in data.get("options", []):
-            parsed = parse_occ_symbol(str(item.get("option") or ""))
-            if not parsed:
+
+    def user_state(self) -> dict[str, Any]:
+        return self.info.user_state(self.cfg.hyperliquid_account_address)
+
+    def open_orders(self) -> list[dict[str, Any]]:
+        return self.info.open_orders(self.cfg.hyperliquid_account_address)
+
+    def user_fills(self) -> list[dict[str, Any]]:
+        return self.info.user_fills(self.cfg.hyperliquid_account_address)
+
+    def sync_positions(self) -> list[PositionSnapshot]:
+        if not self.cfg.hyperliquid_account_address:
+            return []
+        state = self.user_state()
+        positions: list[PositionSnapshot] = []
+        for wrapped in state.get("assetPositions", []):
+            position = wrapped.get("position", {})
+            size = float(position.get("szi") or 0.0)
+            if size == 0:
                 continue
-            option_type, strike, expiration = parsed
-            dte = (date.fromisoformat(expiration) - date.today()).days
-            if not self.cfg.min_dte <= dte <= self.cfg.max_dte:
-                continue
-            bid, ask = float(item.get("bid") or 0), float(item.get("ask") or 0)
-            row = {
-                "underlying": underlying,
-                "symbol": str(item["option"]),
-                "option_type": option_type,
-                "strike": strike,
-                "expiration": expiration,
-                "bid": bid,
-                "ask": ask,
-                "delta": float(item.get("delta") or 0),
-                "gamma": float(item.get("gamma") or 0),
-                "theta": float(item.get("theta") or 0),
-                "vega": float(item.get("vega") or 0),
-                "iv": float(item.get("iv") or 0),
-                "open_interest": int(item.get("open_interest") or 0),
-                "raw": {"source": "cboe_delayed", **item},
-            }
-            if row["symbol"] and ask > 0:
-                rows.append(row)
-        return rows
+            positions.append(
+                PositionSnapshot(
+                    symbol=position["coin"],
+                    side="LONG" if size > 0 else "SHORT",
+                    size=abs(size),
+                    entry_price=float(position.get("entryPx") or 0.0),
+                    mark_price=float(position.get("markPx") or position.get("entryPx") or 0.0),
+                    position_value=float(position.get("positionValue") or 0.0),
+                    margin_used=float(position.get("marginUsed") or 0.0),
+                    unrealized_pnl=float(position.get("unrealizedPnl") or 0.0),
+                    leverage_type=str(position.get("leverage", {}).get("type") or "cross"),
+                    leverage_value=float(position.get("leverage", {}).get("value") or 0.0),
+                )
+            )
+        return positions
 
-    def crypto_snapshot(self, symbol: str) -> dict:
-        pair = {
-            "BTC/USD": "XBTUSD",
-            "ETH/USD": "ETHUSD",
-            "SOL/USD": "SOLUSD",
-        }.get(symbol, symbol.replace("/", ""))
-        payload = self._get(f"{self.cfg.kraken_base}/Ticker", {"pair": pair})
-        if payload.get("error"):
-            raise ValueError("; ".join(payload["error"]))
-        ticker = next(iter(payload["result"].values()))
-        price = float(ticker["c"][0])
-        open_price = float(ticker["o"])
-        return {
-            "symbol": symbol,
-            "price": price,
-            "previous_close": open_price,
-            "change": price / open_price - 1 if open_price else 0.0,
-            "volume": float(ticker["v"][1]),
-            "source": "kraken_public",
-            "raw": ticker,
-        }
+    def ensure_leverage(self, symbol: str, leverage: int) -> dict[str, Any] | None:
+        if not self.execution_enabled:
+            return None
+        capped = min(leverage, int(self._meta_lookup[symbol].get("maxLeverage") or leverage))
+        return self.exchange.update_leverage(capped, symbol, is_cross=True)
 
-
-def estimate_delta(
-    spot: float, strike: float, dte: int, iv: float, option_type: str
-) -> float:
-    """Black-Scholes delta estimate for screening when public feeds omit Greeks."""
-    if spot <= 0 or strike <= 0 or iv <= 0:
-        return 0.0
-    years = max(dte / 365.0, 1 / 365.0)
-    d1 = (math.log(spot / strike) + 0.5 * iv * iv * years) / (
-        iv * math.sqrt(years)
-    )
-    call_delta = 0.5 * (1 + math.erf(d1 / math.sqrt(2)))
-    return call_delta if option_type == "call" else call_delta - 1
-
-
-def parse_occ_symbol(symbol: str) -> tuple[str, float, str] | None:
-    match = re.match(r"^.+?(\d{6})([CP])(\d{8})$", symbol)
-    if not match:
-        return None
-    yymmdd, side, strike_code = match.groups()
-    expiration = datetime.strptime(yymmdd, "%y%m%d").date().isoformat()
-    return (
-        "call" if side == "C" else "put",
-        int(strike_code) / 1000,
-        expiration,
-    )
+    def place_market_order(self, symbol: str, side: str, size: float, leverage: int) -> dict[str, Any]:
+        if not self.execution_enabled:
+            raise RuntimeError("live execution is disabled")
+        self.ensure_leverage(symbol, leverage)
+        return self.exchange.market_open(
+            symbol,
+            is_buy=side.upper() == "LONG",
+            sz=size,
+            slippage=self.cfg.slippage_pct,
+        )

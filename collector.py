@@ -4,68 +4,51 @@ import argparse
 import time
 
 from config import CONFIG, Config
-from public_data import PublicDataClient
+from public_data import HyperliquidClient
 from store import Store
 
 
 def collect_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
-    client = client or PublicDataClient(cfg)
+    client = client or HyperliquidClient.from_config(cfg)
     fixtures = fixtures or {}
-    errors = contracts_count = assets = 0
-    for symbol in cfg.stock_watchlist:
+    errors = snapshots = assets = 0
+    for symbol in cfg.perp_watchlist:
         try:
-            data = fixtures.get(symbol)
-            stock = data["snapshot"] if data else client.stock_snapshot(symbol)
-            store.underlying(
-                symbol, stock["price"], stock["change"], stock["volume"]
-            )
-            options = data["options"] if data else client.option_chain(symbol)
-            for row in options:
-                if row["symbol"] and row["ask"] > 0:
-                    store.option(row)
-                    contracts_count += 1
-            assets += 1
-        except Exception:
-            errors += 1
-    for symbol in cfg.crypto_watchlist:
-        try:
-            data = fixtures.get(symbol)
-            crypto = data["snapshot"] if data else client.crypto_snapshot(symbol)
-            store.underlying(
-                symbol, crypto["price"], crypto["change"], crypto["volume"]
-            )
+            snapshot = fixtures.get(symbol) or client.market_snapshot(symbol)
+            store.market(snapshot)
+            snapshots += 1
             assets += 1
         except Exception:
             errors += 1
     store.conn.commit()
-    store.run(assets, contracts_count, errors)
-    return {"assets": assets, "contracts": contracts_count, "errors": errors}
+    store.run(assets, snapshots, errors)
+    return {"assets": assets, "snapshots": snapshots, "errors": errors}
 
 
 def selftest() -> int:
-    cfg = Config(
-        stock_watchlist=("SPY",), crypto_watchlist=("BTC/USD",), db_path=":memory:"
-    )
+    cfg = Config(perp_watchlist=("BTC", "ETH"), db_path=":memory:")
     store = Store(":memory:")
-    option = {
-        "symbol": "SPY260717C00610000", "underlying": "SPY",
-        "option_type": "call", "strike": 610, "expiration": "2026-07-17",
-        "bid": 1.20, "ask": 1.30, "delta": 0.36, "gamma": 0.0,
-        "theta": 0.0, "vega": 0.0, "iv": 0.22,
-        "open_interest": 1200, "raw": {"source": "fixture"},
-    }
     fixtures = {
-        "SPY": {"snapshot": {
-            "price": 600, "change": 0.01, "volume": 1_000_000,
-        }, "options": [option]},
-        "BTC/USD": {"snapshot": {
-            "price": 100_000, "change": 0.02, "volume": 1200,
-        }},
+        "BTC": type("Snap", (), {
+            "symbol": "BTC", "mark_price": 60000.0, "mid_price": 60000.5,
+            "oracle_price": 59995.0, "prev_day_price": 59400.0,
+            "daily_change": 0.0101, "funding": 0.0001, "premium": 0.0002,
+            "open_interest": 2_000_000.0, "day_notional_volume": 1_200_000_000.0,
+            "bid": 60000.0, "ask": 60001.0, "spread_pct": 0.0000167,
+            "sz_decimals": 5, "max_leverage": 25,
+        })(),
+        "ETH": type("Snap", (), {
+            "symbol": "ETH", "mark_price": 3000.0, "mid_price": 3000.5,
+            "oracle_price": 2998.0, "prev_day_price": 2970.0,
+            "daily_change": 0.0101, "funding": 0.0001, "premium": 0.0002,
+            "open_interest": 1_500_000.0, "day_notional_volume": 600_000_000.0,
+            "bid": 3000.0, "ask": 3000.5, "spread_pct": 0.000166,
+            "sz_decimals": 4, "max_leverage": 20,
+        })(),
     }
     result = collect_once(cfg, store, fixtures=fixtures)
-    assert result == {"assets": 2, "contracts": 1, "errors": 0}
-    assert store.counts()["option_snapshots"] == 1
-    assert store.counts()["underlying_snapshots"] == 2
+    assert result == {"assets": 2, "snapshots": 2, "errors": 0}
+    assert store.counts()["market_snapshots"] == 2
     print("COLLECTOR SELFTEST PASSED:", result)
     store.close()
     return 0
@@ -83,7 +66,7 @@ def main() -> int:
         while True:
             result = collect_once(CONFIG, store)
             print(
-                f"collected {result['contracts']} public option quotes across "
+                f"collected {result['snapshots']} Hyperliquid perp snapshots across "
                 f"{result['assets']} assets; {result['errors']} errors",
                 flush=True,
             )
