@@ -22,6 +22,10 @@ class BaselineStrategy(Strategy):
         self.cfg = cfg
 
     def decide(self, snapshot: MarketSnapshot) -> Signal | None:
+        if min(snapshot.mark_price, snapshot.mid_price, snapshot.bid, snapshot.ask) <= 0:
+            return None
+        if snapshot.ask <= snapshot.bid or snapshot.spread_pct <= 0:
+            return None
         if snapshot.spread_pct > self.cfg.max_spread_pct:
             return None
         if snapshot.open_interest < self.cfg.min_open_interest:
@@ -47,7 +51,7 @@ class BaselineStrategy(Strategy):
             + 0.20 * spread_quality
             + 0.10 * funding_quality
         )
-        leverage = min(self.cfg.default_leverage, snapshot.max_leverage)
+        leverage = min(self.cfg.default_leverage, self.cfg.max_leverage, snapshot.max_leverage)
         size = round(self.cfg.trade_size_usd / snapshot.mark_price, snapshot.sz_decimals)
         if size <= 0:
             return None
@@ -103,7 +107,8 @@ class LocalLLMResearchStrategy(BaselineStrategy):
             response.raise_for_status()
             parsed = json.loads(response.json()["message"]["content"])
             confidence = min(max(float(parsed["confidence"]), 0.0), 1.0)
-            signal.score = 0.7 * signal.score + 0.3 * confidence
+            # Research can veto/de-rate deterministic alpha, never create it.
+            signal.score *= confidence
             signal.thesis += f" LLM note: {str(parsed['note'])[:240]}"
             signal.strategy = "local_gpu_llm"
         except Exception:

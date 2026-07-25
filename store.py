@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS execution_events(
  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
  action TEXT NOT NULL, status TEXT NOT NULL, detail_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS fills(
+ tid TEXT PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
+ side TEXT NOT NULL, price REAL NOT NULL, size REAL NOT NULL,
+ closed_pnl REAL NOT NULL, raw_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS live_positions(
  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
  side TEXT NOT NULL, size REAL NOT NULL, entry_price REAL NOT NULL,
@@ -112,6 +117,9 @@ class Store:
         self.conn.commit()
 
     def record_execution(self, signal_id: int, symbol: str, action: str, response: dict):
+        from public_data import response_status
+
+        accepted, venue_status, parsed_order_id = response_status(response)
         statuses = (((response or {}).get("response") or {}).get("data") or {}).get("statuses") or []
         order_id = None
         status = "submitted"
@@ -124,7 +132,12 @@ class Store:
                 order_id = str(first["filled"].get("oid") or "") or None
                 status = "filled"
             elif "error" in first:
-                status = f"error:{first['error']}"
+                status = "rejected"
+        if not accepted:
+            status = "rejected"
+        elif venue_status in {"filled", "resting"}:
+            status = venue_status
+        order_id = parsed_order_id or order_id
         self.conn.execute(
             "UPDATE signals SET status=?, order_id=?, response_json=? WHERE id=?",
             (status.upper(), order_id, json.dumps(response, separators=(",", ":")), signal_id),
@@ -134,6 +147,28 @@ class Store:
             (now(), symbol, action, status.upper(), json.dumps(response, separators=(",", ":"))),
         )
         self.conn.commit()
+        return accepted
+
+    def sync_fills(self, fills: list[dict]):
+        for fill in fills:
+            milliseconds = int(fill.get("time") or 0)
+            ts = datetime.fromtimestamp(milliseconds / 1000, timezone.utc).isoformat()
+            tid = str(fill.get("tid") or fill.get("hash") or f"{milliseconds}:{fill.get('coin')}:{fill.get('px')}:{fill.get('sz')}")
+            self.conn.execute(
+                """INSERT OR IGNORE INTO fills(tid,ts,symbol,side,price,size,closed_pnl,raw_json)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (tid, ts, str(fill.get("coin") or ""), str(fill.get("side") or ""),
+                 float(fill.get("px") or 0), float(fill.get("sz") or 0),
+                 float(fill.get("closedPnl") or 0), json.dumps(fill, separators=(",", ":"))),
+            )
+        self.conn.commit()
+
+    def daily_realized_pnl(self) -> float:
+        day = datetime.now(timezone.utc).date().isoformat()
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(closed_pnl),0) FROM fills WHERE substr(ts,1,10)=?", (day,)
+        ).fetchone()
+        return float(row[0])
 
     def sync_positions(self, positions: list[PositionSnapshot]):
         self.conn.execute("DELETE FROM live_positions")

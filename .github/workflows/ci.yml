@@ -12,6 +12,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -r requirements.txt
+      - run: pip install pytest
+      - run: pytest -q
       - run: python collector.py --selftest
       - run: python scanner.py --selftest
       - run: python security_test.py

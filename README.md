@@ -1,78 +1,86 @@
 # hyperliquid_futures_lab
 
-[![CI](https://github.com/christopher-stassinos/alpaca_options_lab/actions/workflows/ci.yml/badge.svg)](https://github.com/christopher-stassinos/alpaca_options_lab/actions/workflows/ci.yml)
+[![CI](https://github.com/christopher-stassinos/hyperliquid-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/christopher-stassinos/hyperliquid-bot/actions/workflows/ci.yml)
 
-A local-first Hyperliquid perpetual futures bot with live execution support, SQLite telemetry, a deterministic baseline strategy, and a local Flask dashboard.
+Local-first Hyperliquid perpetual-futures research and execution bot with SQLite telemetry, deterministic signals, realized-P&L risk accounting, venue-response validation, and protective stops.
 
-## What it does
-
-- Pulls perp metadata, L2 books, mark/oracle pricing, funding, open interest, and day notional volume from Hyperliquid.
-- Scores BTC/ETH/SOL perpetuals with a transparent momentum + liquidity + spread strategy.
-- Submits real Hyperliquid market orders when a signal passes risk checks and live trading is explicitly enabled.
-- Syncs actual account positions from Hyperliquid into SQLite for dashboarding and reports.
-- Keeps the existing local GPU worker and training path for offline experimentation over collected perp snapshots.
+> **Unproven strategy:** this is execution plumbing, not proven alpha or financial advice. Collect data and validate out-of-sample expectancy before risking funds.
 
 ## Safety model
 
-Execution is hard-gated behind **both** of these conditions:
+- **Testnet is the default.** Mainnet requires `HYPERLIQUID_USE_TESTNET=false`.
+- Execution requires wallet credentials **and** `HYPERLIQUID_LIVE_TRADING=true`.
+- Use a Hyperliquid **API wallet**, never your main-wallet private key. API wallets can trade but cannot withdraw.
+- `.env` is loaded automatically by `python-dotenv` and remains gitignored.
+- Realized fill P&L plus open unrealized P&L drives the UTC daily-loss breaker.
+- Position count, total notional, and per-scan order limits update after every accepted order.
+- HTTP 200 is not treated as acceptance; nested venue statuses are validated.
+- Every accepted entry receives a reduce-only 2% stop by default.
+- Missing/crossed market data is rejected rather than assigned a favorable spread.
+- LLM research can only reduce/veto a deterministic score; it cannot elevate one above threshold.
+- Creating a `HALT` file blocks all new order submissions immediately.
 
-1. `HYPERLIQUID_ACCOUNT_ADDRESS` and `HYPERLIQUID_SECRET_KEY` are configured.
-2. `HYPERLIQUID_LIVE_TRADING=true` is set explicitly.
-
-If either is missing, the bot still collects data and generates signals, but it will not submit orders.
-
-## Environment
-
-Copy `.env.example` into your own environment and set:
-
-- `HYPERLIQUID_ACCOUNT_ADDRESS` to the master wallet address you trade with.
-- `HYPERLIQUID_SECRET_KEY` to the private key for that wallet or approved API wallet.
-- `HYPERLIQUID_USE_TESTNET=true` if you want testnet.
-- `HYPERLIQUID_LIVE_TRADING=true` only when you intentionally want order submission enabled.
-
-## Run
+## Setup
 
 ```bash
 python -m pip install -r requirements.txt
+cp .env.example .env
+```
+
+Configure `.env`, starting with testnet and minimum size. Do not commit it.
+
+## Run
+
+Safe fixture tests:
+
+```bash
+pytest -q
+python scanner.py --selftest
+```
+
+Collection and dashboard:
+
+```bash
 python collector.py --once
-python scanner.py --once
-python dashboard.py
-```
-
-Open <http://127.0.0.1:5055>.
-
-For continuous collection:
-
-```bash
 python collector.py
-```
-
-## Offline demo
-
-```bash
-python demo.py --reset
 python dashboard.py
 ```
 
-The demo seeds synthetic Hyperliquid-style perp snapshots, simulates an execution response, and runs the GPU worker.
+`python scanner.py --once` can submit real orders when credentials and the live flag are present. Confirm the active network and limits first.
+
+Emergency halt:
+
+```bash
+touch HALT
+```
+
+Remove `HALT` only when intentionally resuming entries.
+
+## Deployment gate
+
+1. Run `collector.py` for several weeks.
+2. Test the strategy on data not used for tuning.
+3. Establish positive expectancy after fees, funding, and slippage.
+4. On testnet, verify entry, reduce-only stop, cancellation, and close round trips.
+5. Start at minimum size and set limits to losses you can absorb.
+
+Defaults are deliberately conservative guesses: leverage capped at 5x, one position, one order per scan, 2% stop, and `$1,500` total notional. They are not personalized recommendations.
 
 ## Tests
 
 ```bash
+pytest -q
 python collector.py --selftest
 python scanner.py --selftest
 python security_test.py
 python gpu_worker.py --selftest
 ```
 
-## Current limitations
+## Known limitation
 
-- The baseline strategy is intentionally simple plumbing, not proven alpha.
-- This repo submits market orders only; it does not yet manage stop-loss / take-profit legs.
-- Hyperliquid account setup, margin, and API-wallet hygiene remain the operator's responsibility.
-- The dashboard is telemetry-oriented, not a full execution console.
+Trigger-order and cancellation payloads are covered by unit tests and match Hyperliquid SDK conventions, but have not been exercised against the venue from this environment. Validate them on testnet before mainnet use.
 
-## Public source documentation
+## Documentation
 
-- [Hyperliquid API docs](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api)
+- [Hyperliquid API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api)
 - [Hyperliquid Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk)

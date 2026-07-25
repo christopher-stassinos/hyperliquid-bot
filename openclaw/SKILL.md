@@ -1,25 +1,26 @@
 ---
-name: public-market-lab
-description: Operate and report on the local public-data paper-trading lab.
+name: hyperliquid-futures-operator
+description: Safely inspect and operate the Hyperliquid futures bot.
 ---
 
-# Public Market Lab
+# Hyperliquid Futures Operator
 
-This workspace is credential-free and simulation-only.
+This workspace can submit **real leveraged orders**. It is not credential-free and is not simulation-only.
 
-Allowed:
+Safe without confirmation:
+- Run collectors, reports, dashboard checks, tests, and offline GPU experiments.
+- Inspect configuration while never displaying wallet secrets.
+- Run `scanner.py --selftest`; this uses fixtures and does not contact the venue.
 
-- Run `python collector.py --once` or inspect collector health.
-- Run `python scanner.py --once` to create local simulated fills.
-- Run `python report.py`, dashboard checks, tests, and GPU experiments.
-- Summarize SQLite snapshots, signals, positions, P&L, and model runs.
+Requires explicit operator confirmation immediately before execution:
+- Run `scanner.py --once` or any continuous scanner when live trading could be enabled.
+- Submit, cancel, close, or modify any venue order.
+- Change testnet to mainnet or enable `HYPERLIQUID_LIVE_TRADING`.
 
-Forbidden:
-
-- Placing or preparing a real broker, exchange, sportsbook, prediction-market,
-  or wallet transaction.
-- Requesting, reading, copying, or exposing financial credentials.
-- Adding browser automation that clicks a final order or bet button.
-- Describing local paper fills as real executions.
-
-All reported positions and P&L must be labeled local paper simulation.
+Safety rules:
+- Use an API wallet, never a main-wallet private key.
+- Default to testnet and minimum size.
+- Treat HTTP 200 as transport success only; inspect every venue status.
+- Verify entry, reduce-only stop, close, and cancel paths on testnet first.
+- `touch HALT` blocks new submissions. Remove it only with explicit confirmation.
+- Never print, copy, or commit `.env` or private keys.

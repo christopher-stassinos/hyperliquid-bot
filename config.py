@@ -3,7 +3,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+from dotenv import load_dotenv
+
 from hyperliquid.utils import constants
+
+load_dotenv()
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -22,7 +26,7 @@ class Config:
     """Hyperliquid futures collector + execution configuration."""
 
     hyperliquid_use_testnet: bool = field(
-        default_factory=lambda: _bool("HYPERLIQUID_USE_TESTNET", False)
+        default_factory=lambda: _bool("HYPERLIQUID_USE_TESTNET", True)
     )
     hyperliquid_account_address: str = field(
         default_factory=lambda: os.getenv("HYPERLIQUID_ACCOUNT_ADDRESS", "").strip().lower()
@@ -47,13 +51,18 @@ class Config:
     trade_size_usd: float = float(os.getenv("TRADE_SIZE_USD", "150"))
     max_position_notional_usd: float = float(os.getenv("MAX_POSITION_NOTIONAL_USD", "500"))
     default_leverage: int = int(os.getenv("DEFAULT_LEVERAGE", "3"))
-    max_open_positions: int = int(os.getenv("MAX_OPEN_POSITIONS", "4"))
+    max_leverage: int = int(os.getenv("MAX_LEVERAGE", "5"))
+    max_open_positions: int = int(os.getenv("MAX_OPEN_POSITIONS", "1"))
+    max_orders_per_scan: int = int(os.getenv("MAX_ORDERS_PER_SCAN", "1"))
+    max_total_notional_usd: float = float(os.getenv("MAX_TOTAL_NOTIONAL_USD", "1500"))
     max_daily_loss: float = float(os.getenv("MAX_DAILY_LOSS", "150"))
+    stop_loss_pct: float = float(os.getenv("STOP_LOSS_PCT", "0.02"))
     min_signal_score: float = float(os.getenv("MIN_SIGNAL_SCORE", "0.65"))
     slippage_pct: float = float(os.getenv("ORDER_SLIPPAGE_PCT", "0.01"))
     collect_seconds: int = int(os.getenv("COLLECT_SECONDS", "30"))
     db_path: str = os.getenv("DB_PATH", "hyperliquid_futures.db")
     model_path: str = os.getenv("MODEL_PATH", "artifacts/hyperliquid_model.pt")
+    halt_file: str = os.getenv("HALT_FILE", "HALT")
     dashboard_host: str = os.getenv("DASHBOARD_HOST", "127.0.0.1")
     dashboard_port: int = int(os.getenv("DASHBOARD_PORT", "5055"))
     ollama_url: str = field(

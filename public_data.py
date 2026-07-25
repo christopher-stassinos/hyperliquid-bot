@@ -13,6 +13,24 @@ from config import Config
 from models import MarketSnapshot, PositionSnapshot
 
 
+def response_status(response: dict[str, Any] | None) -> tuple[bool, str, str | None]:
+    """Parse the application status Hyperliquid returns inside HTTP 200."""
+    response = response or {}
+    if response.get("status") != "ok":
+        return False, str(response.get("response") or response.get("status") or "unknown error"), None
+    statuses = (((response.get("response") or {}).get("data") or {}).get("statuses") or [])
+    if not statuses:
+        return False, "missing venue order status", None
+    first = statuses[0]
+    if "error" in first:
+        return False, str(first["error"]), None
+    for state in ("filled", "resting"):
+        if state in first:
+            oid = first[state].get("oid")
+            return True, state, str(oid) if oid is not None else None
+    return False, f"unknown venue status: {first}", None
+
+
 class HyperliquidClient:
     def __init__(self, cfg: Config, info: Info | None = None, exchange: Exchange | None = None):
         self.cfg = cfg
@@ -65,7 +83,9 @@ class HyperliquidClient:
         mark = float(ctx.get("markPx") or ctx.get("midPx") or 0)
         mid = float(ctx.get("midPx") or mark)
         prev_day = float(ctx.get("prevDayPx") or mark)
-        spread_pct = ((ask - bid) / mid) if bid and ask and mid else 0.0
+        if not bids or not asks or min(bid, ask, mid, mark) <= 0 or ask <= bid:
+            raise ValueError(f"incomplete or crossed market data for {symbol}")
+        spread_pct = (ask - bid) / mid
         return MarketSnapshot(
             symbol=symbol,
             mark_price=mark,
@@ -128,10 +148,34 @@ class HyperliquidClient:
     def place_market_order(self, symbol: str, side: str, size: float, leverage: int) -> dict[str, Any]:
         if not self.execution_enabled:
             raise RuntimeError("live execution is disabled")
-        self.ensure_leverage(symbol, leverage)
+        leverage_response = self.ensure_leverage(symbol, leverage)
+        if not leverage_response or leverage_response.get("status") != "ok":
+            raise RuntimeError(f"leverage update rejected: {leverage_response}")
         return self.exchange.market_open(
             symbol,
             is_buy=side.upper() == "LONG",
             sz=size,
             slippage=self.cfg.slippage_pct,
         )
+
+    def place_stop_order(self, symbol: str, position_side: str, size: float, trigger_price: float) -> dict[str, Any]:
+        if not self.execution_enabled:
+            raise RuntimeError("live execution is disabled")
+        return self.exchange.order(
+            symbol,
+            is_buy=position_side.upper() == "SHORT",
+            sz=size,
+            limit_px=trigger_price,
+            order_type={"trigger": {"triggerPx": trigger_price, "isMarket": True, "tpsl": "sl"}},
+            reduce_only=True,
+        )
+
+    def close_position(self, symbol: str, size: float | None = None) -> dict[str, Any]:
+        if not self.execution_enabled:
+            raise RuntimeError("live execution is disabled")
+        return self.exchange.market_close(symbol, sz=size, slippage=self.cfg.slippage_pct)
+
+    def cancel_order(self, symbol: str, order_id: int) -> dict[str, Any]:
+        if not self.execution_enabled:
+            raise RuntimeError("live execution is disabled")
+        return self.exchange.cancel(symbol, order_id)

@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from config import CONFIG, Config
-from public_data import HyperliquidClient
+from public_data import HyperliquidClient, response_status
 from risk import approve
 from store import Store
 from strategy import build_strategy
 
 
 class FixtureClient:
-    def __init__(self, snapshots, positions=None, execution_response=None, execution_enabled=True):
+    def __init__(self, snapshots, positions=None, fills=None, execution_response=None, execution_enabled=True):
         self.snapshots = snapshots
         self.positions = positions or []
+        self.fills = fills or []
         self.execution_response = execution_response or {
             "status": "ok",
             "response": {"data": {"statuses": [{"filled": {"oid": 12345}}]}},
@@ -20,6 +22,8 @@ class FixtureClient:
         self.execution_enabled = execution_enabled
         self.placed_orders = []
         self.leverage_updates = []
+        self.stop_orders = []
+        self.closed_positions = []
 
     def market_snapshot(self, symbol: str):
         return self.snapshots[symbol]
@@ -27,11 +31,22 @@ class FixtureClient:
     def sync_positions(self):
         return self.positions
 
+    def user_fills(self):
+        return self.fills
+
     def place_market_order(self, symbol: str, side: str, size: float, leverage: int):
         self.placed_orders.append(
             {"symbol": symbol, "side": side, "size": size, "leverage": leverage}
         )
         return self.execution_response
+
+    def place_stop_order(self, symbol, position_side, size, trigger_price):
+        self.stop_orders.append((symbol, position_side, size, trigger_price))
+        return {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": 987}}]}}}
+
+    def close_position(self, symbol, size=None):
+        self.closed_positions.append((symbol, size))
+        return {"status": "ok", "response": {"data": {"statuses": [{"filled": {"oid": 654}}]}}}
 
 
 def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
@@ -40,8 +55,12 @@ def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
     strategy = build_strategy(cfg)
     positions = fixtures.get("positions") or client.sync_positions()
     store.sync_positions(positions)
+    if hasattr(client, "user_fills"):
+        store.sync_fills(client.user_fills())
     open_symbols = store.open_position_symbols()
-    day_pnl = sum(float(x["unrealized_pnl"]) for x in store.open_positions())
+    open_positions = store.open_positions()
+    day_pnl = store.daily_realized_pnl() + sum(float(x["unrealized_pnl"]) for x in open_positions)
+    total_notional = sum(abs(float(x["position_value"])) for x in open_positions)
     signals = []
     orders = []
     for symbol in cfg.perp_watchlist:
@@ -50,18 +69,24 @@ def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
             signal = strategy.decide(snapshot)
             if not signal:
                 continue
-            approved, reason = approve(cfg, signal, len(open_symbols), day_pnl)
+            approved, reason = approve(cfg, signal, len(open_symbols), day_pnl, total_notional)
             if signal.symbol in open_symbols:
                 approved, reason = False, "symbol already has an open position"
             signal.thesis += f" Risk: {reason}."
             store.signal(signal)
             signal_id = store.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
             signals.append(signal)
+            if approved and len(orders) >= cfg.max_orders_per_scan:
+                approved, reason = False, "per-scan order cap reached"
+            if approved and Path(cfg.halt_file).exists():
+                approved, reason = False, "HALT file present"
             if approved and client.execution_enabled:
                 response = client.place_market_order(
                     signal.symbol, signal.side, signal.size, signal.leverage
                 )
-                store.record_execution(signal_id, signal.symbol, signal.action, response)
+                accepted = store.record_execution(signal_id, signal.symbol, signal.action, response)
+                if not accepted:
+                    continue
                 orders.append({
                     "signal_id": signal_id,
                     "symbol": signal.symbol,
@@ -69,6 +94,25 @@ def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
                     "size": signal.size,
                     "response": response,
                 })
+                open_symbols.add(signal.symbol)
+                total_notional += signal.reference_price * signal.size
+                stop_price = signal.reference_price * (
+                    1 - cfg.stop_loss_pct if signal.side == "LONG" else 1 + cfg.stop_loss_pct
+                )
+                stop_response = client.place_stop_order(
+                    signal.symbol, signal.side, signal.size, stop_price
+                )
+                stop_ok, stop_reason, _ = response_status(stop_response)
+                if not stop_ok:
+                    close_response = client.close_position(signal.symbol, signal.size)
+                    close_ok, close_reason, _ = response_status(close_response)
+                    if not close_ok:
+                        raise RuntimeError(
+                            f"protective stop rejected ({stop_reason}); emergency close rejected ({close_reason})"
+                        )
+                    open_symbols.discard(signal.symbol)
+                    total_notional -= signal.reference_price * signal.size
+                    raise RuntimeError(f"protective stop rejected ({stop_reason}); emergency close filled")
         except Exception as exc:
             signals.append({"symbol": symbol, "error": str(exc)})
     if hasattr(client, "sync_positions"):
@@ -81,6 +125,7 @@ def selftest() -> int:
         perp_watchlist=("BTC",),
         db_path=":memory:",
         min_signal_score=0.40,
+        max_open_positions=2,
         hyperliquid_live_trading=True,
         hyperliquid_account_address="0xabc",
         hyperliquid_secret_key="0x123",
