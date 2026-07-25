@@ -11,6 +11,7 @@ from hyperliquid.info import Info
 
 from config import Config
 from models import MarketSnapshot, PositionSnapshot
+from precision import is_valid_price, round_price
 
 
 def response_status(response: dict[str, Any] | None) -> tuple[bool, str, str | None]:
@@ -161,12 +162,16 @@ class HyperliquidClient:
     def place_stop_order(self, symbol: str, position_side: str, size: float, trigger_price: float) -> dict[str, Any]:
         if not self.execution_enabled:
             raise RuntimeError("live execution is disabled")
+        sz_decimals = int((self._meta_lookup.get(symbol) or {}).get("szDecimals") or 0)
+        price = round_price(trigger_price, sz_decimals)
+        if not is_valid_price(price, sz_decimals):
+            raise ValueError(f"stop trigger {trigger_price} is not a valid tick for {symbol}")
         return self.exchange.order(
             symbol,
             is_buy=position_side.upper() == "SHORT",
             sz=size,
-            limit_px=trigger_price,
-            order_type={"trigger": {"triggerPx": trigger_price, "isMarket": True, "tpsl": "sl"}},
+            limit_px=price,
+            order_type={"trigger": {"triggerPx": price, "isMarket": True, "tpsl": "sl"}},
             reduce_only=True,
         )
 

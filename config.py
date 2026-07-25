@@ -55,10 +55,11 @@ class Config:
     max_open_positions: int = int(os.getenv("MAX_OPEN_POSITIONS", "1"))
     max_orders_per_scan: int = int(os.getenv("MAX_ORDERS_PER_SCAN", "1"))
     max_total_notional_usd: float = float(os.getenv("MAX_TOTAL_NOTIONAL_USD", "1500"))
+    min_order_value_usd: float = float(os.getenv("MIN_ORDER_VALUE_USD", "10"))
     max_daily_loss: float = float(os.getenv("MAX_DAILY_LOSS", "150"))
     stop_loss_pct: float = float(os.getenv("STOP_LOSS_PCT", "0.02"))
     min_signal_score: float = float(os.getenv("MIN_SIGNAL_SCORE", "0.65"))
-    slippage_pct: float = float(os.getenv("ORDER_SLIPPAGE_PCT", "0.01"))
+    slippage_pct: float = float(os.getenv("ORDER_SLIPPAGE_PCT", "0.002"))
     collect_seconds: int = int(os.getenv("COLLECT_SECONDS", "30"))
     db_path: str = os.getenv("DB_PATH", "hyperliquid_futures.db")
     model_path: str = os.getenv("MODEL_PATH", "artifacts/hyperliquid_model.pt")
@@ -73,6 +74,36 @@ class Config:
     ollama_model: str = field(
         default_factory=lambda: os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct")
     )
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        """Reject configurations that are unsafe or cannot ever trade."""
+        if self.trade_size_usd < self.min_order_value_usd:
+            raise ValueError(
+                f"TRADE_SIZE_USD ({self.trade_size_usd}) is below the venue minimum "
+                f"({self.min_order_value_usd}); every order would be rejected"
+            )
+        if self.trade_size_usd > self.max_position_notional_usd:
+            raise ValueError("TRADE_SIZE_USD exceeds MAX_POSITION_NOTIONAL_USD")
+        if self.default_leverage < 1 or self.default_leverage > self.max_leverage:
+            raise ValueError("DEFAULT_LEVERAGE outside 1..MAX_LEVERAGE")
+        if self.max_open_positions < 1 or self.max_orders_per_scan < 1:
+            raise ValueError("MAX_OPEN_POSITIONS and MAX_ORDERS_PER_SCAN must be >= 1")
+        if self.max_daily_loss <= 0:
+            raise ValueError("MAX_DAILY_LOSS must be a positive loss magnitude")
+        if not 0 < self.slippage_pct < 0.05:
+            raise ValueError("ORDER_SLIPPAGE_PCT must be in (0, 0.05)")
+        if self.stop_loss_pct <= 0:
+            raise ValueError("STOP_LOSS_PCT must be positive")
+        if self.slippage_pct * 2 >= self.stop_loss_pct:
+            raise ValueError(
+                f"round-trip slippage ({self.slippage_pct*2:.3%}) meets or exceeds the stop "
+                f"distance ({self.stop_loss_pct:.3%}); transaction cost would swamp the stop"
+            )
+        if self.hyperliquid_live_trading and not self.configured:
+            raise ValueError("HYPERLIQUID_LIVE_TRADING is true but no wallet is configured")
 
     @property
     def hyperliquid_base_url(self) -> str:

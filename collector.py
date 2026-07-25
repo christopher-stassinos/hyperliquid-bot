@@ -9,12 +9,16 @@ from store import Store
 
 
 def collect_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
-    client = client or HyperliquidClient.from_config(cfg)
+    # Build lazily so fully fixtured runs perform no network I/O.
     fixtures = fixtures or {}
     errors = snapshots = assets = 0
     for symbol in cfg.perp_watchlist:
         try:
-            snapshot = fixtures.get(symbol) or client.market_snapshot(symbol)
+            snapshot = fixtures.get(symbol)
+            if snapshot is None:
+                if client is None:
+                    client = HyperliquidClient.from_config(cfg)
+                snapshot = client.market_snapshot(symbol)
             store.market(snapshot)
             snapshots += 1
             assets += 1

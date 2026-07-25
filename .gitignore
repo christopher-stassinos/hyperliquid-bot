@@ -17,3 +17,6 @@ TOOLS.md
 USER.md
 skills/
 
+# Kill switch marker written on unrecoverable execution failures
+HALT
+

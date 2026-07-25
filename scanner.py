@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 from pathlib import Path
 
 from config import CONFIG, Config
+from precision import round_stop_price
 from public_data import HyperliquidClient, response_status
 from risk import approve
 from store import Store
@@ -47,6 +49,16 @@ class FixtureClient:
     def close_position(self, symbol, size=None):
         self.closed_positions.append((symbol, size))
         return {"status": "ok", "response": {"data": {"statuses": [{"filled": {"oid": 654}}]}}}
+
+
+def _engage_halt(cfg: Config, reason: str) -> None:
+    """Create the HALT file so no further orders submit until reviewed."""
+    try:
+        Path(cfg.halt_file).write_text(
+            f"{datetime.now(timezone.utc).isoformat()} {reason}\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
 
 
 def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
@@ -96,8 +108,11 @@ def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
                 })
                 open_symbols.add(signal.symbol)
                 total_notional += signal.reference_price * signal.size
-                stop_price = signal.reference_price * (
+                raw_stop = signal.reference_price * (
                     1 - cfg.stop_loss_pct if signal.side == "LONG" else 1 + cfg.stop_loss_pct
+                )
+                stop_price = round_stop_price(
+                    raw_stop, snapshot.sz_decimals, signal.side, signal.reference_price
                 )
                 stop_response = client.place_stop_order(
                     signal.symbol, signal.side, signal.size, stop_price
@@ -112,7 +127,11 @@ def scan_once(cfg: Config, store: Store, client=None, fixtures=None) -> dict:
                         )
                     open_symbols.discard(signal.symbol)
                     total_notional -= signal.reference_price * signal.size
-                    raise RuntimeError(f"protective stop rejected ({stop_reason}); emergency close filled")
+                    _engage_halt(cfg, f"protective stop rejected: {stop_reason}")
+                    raise RuntimeError(
+                        f"protective stop rejected ({stop_reason}); emergency close filled; "
+                        "HALT engaged"
+                    )
         except Exception as exc:
             signals.append({"symbol": symbol, "error": str(exc)})
     if hasattr(client, "sync_positions"):

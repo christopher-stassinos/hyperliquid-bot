@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS execution_events(
 CREATE TABLE IF NOT EXISTS fills(
  tid TEXT PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
  side TEXT NOT NULL, price REAL NOT NULL, size REAL NOT NULL,
- closed_pnl REAL NOT NULL, raw_json TEXT NOT NULL
+ closed_pnl REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, raw_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS live_positions(
  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, symbol TEXT NOT NULL,
@@ -60,6 +60,9 @@ class Store:
         self.conn = sqlite3.connect(path, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        if "fee" not in {r[1] for r in self.conn.execute("PRAGMA table_info(fills)")}:
+            self.conn.execute("ALTER TABLE fills ADD COLUMN fee REAL NOT NULL DEFAULT 0")
+            self.conn.commit()
 
     def run(self, assets: int, snapshots: int, errors: int):
         self.conn.execute(
@@ -155,18 +158,20 @@ class Store:
             ts = datetime.fromtimestamp(milliseconds / 1000, timezone.utc).isoformat()
             tid = str(fill.get("tid") or fill.get("hash") or f"{milliseconds}:{fill.get('coin')}:{fill.get('px')}:{fill.get('sz')}")
             self.conn.execute(
-                """INSERT OR IGNORE INTO fills(tid,ts,symbol,side,price,size,closed_pnl,raw_json)
-                VALUES(?,?,?,?,?,?,?,?)""",
+                """INSERT OR IGNORE INTO fills(tid,ts,symbol,side,price,size,closed_pnl,fee,raw_json)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
                 (tid, ts, str(fill.get("coin") or ""), str(fill.get("side") or ""),
                  float(fill.get("px") or 0), float(fill.get("sz") or 0),
-                 float(fill.get("closedPnl") or 0), json.dumps(fill, separators=(",", ":"))),
+                 float(fill.get("closedPnl") or 0), float(fill.get("fee") or 0),
+                 json.dumps(fill, separators=(",", ":"))),
             )
         self.conn.commit()
 
     def daily_realized_pnl(self) -> float:
         day = datetime.now(timezone.utc).date().isoformat()
         row = self.conn.execute(
-            "SELECT COALESCE(SUM(closed_pnl),0) FROM fills WHERE substr(ts,1,10)=?", (day,)
+            "SELECT COALESCE(SUM(closed_pnl),0) - COALESCE(SUM(fee),0) "
+            "FROM fills WHERE substr(ts,1,10)=?", (day,)
         ).fetchone()
         return float(row[0])
 

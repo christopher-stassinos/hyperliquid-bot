@@ -8,6 +8,7 @@ import requests
 
 from config import Config
 from models import MarketSnapshot, Signal
+from precision import floor_size
 
 
 class Strategy:
@@ -52,8 +53,10 @@ class BaselineStrategy(Strategy):
             + 0.10 * funding_quality
         )
         leverage = min(self.cfg.default_leverage, self.cfg.max_leverage, snapshot.max_leverage)
-        size = round(self.cfg.trade_size_usd / snapshot.mark_price, snapshot.sz_decimals)
+        size = floor_size(self.cfg.trade_size_usd / snapshot.mark_price, snapshot.sz_decimals)
         if size <= 0:
+            return None
+        if size * snapshot.mark_price < self.cfg.min_order_value_usd:
             return None
         return Signal(
             symbol=snapshot.symbol,

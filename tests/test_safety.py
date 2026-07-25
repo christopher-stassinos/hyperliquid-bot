@@ -101,12 +101,12 @@ def test_leverage_rejection_prevents_market_open():
     assert not exchange.opened
 
 
-def test_stop_rejection_triggers_emergency_close():
+def test_stop_rejection_triggers_emergency_close(tmp_path):
     class RejectStopClient(FixtureClient):
         def place_stop_order(self, *args):
             return {"status": "ok", "response": {"data": {"statuses": [{"error": "bad trigger"}]}}}
     client = RejectStopClient({"BTC": snap()})
-    scan_once(cfg(perp_watchlist=("BTC",)), Store(":memory:"), client)
+    scan_once(cfg(perp_watchlist=("BTC",), halt_file=str(tmp_path / "HALT")), Store(":memory:"), client)
     assert client.closed_positions == [("BTC", 1.5)]
 
 
