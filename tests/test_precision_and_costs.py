@@ -5,7 +5,14 @@ import pytest
 
 from config import Config
 from models import MarketSnapshot, Signal
-from precision import floor_size, is_valid_price, round_price, round_stop_price
+from precision import (
+    ceil_price,
+    floor_price,
+    floor_size,
+    is_valid_price,
+    round_price,
+    round_stop_price,
+)
 from risk import approve
 from scanner import FixtureClient, scan_once
 from store import Store
@@ -27,6 +34,7 @@ def snap(symbol="BTC", mark=100.0, sz_decimals=3):
 def cfg(**kwargs):
     base = Config(
         perp_watchlist=("BTC",), db_path=":memory:", min_signal_score=0.1,
+        strategy="baseline",
         max_open_positions=1, hyperliquid_live_trading=True,
         hyperliquid_account_address="0xabc", hyperliquid_secret_key="0x123",
     )
@@ -109,6 +117,16 @@ def test_orders_below_venue_minimum_are_not_generated():
 def test_price_rounding_respects_significant_figures():
     assert round_price(118234.56, 5) == 118230.0
     assert round_price(0.0012345, 1) == 0.00123
+
+
+def test_directional_maker_rounding_never_moves_inward():
+    raw = 118234.56
+    bid = floor_price(raw, 5)
+    ask = ceil_price(raw, 5)
+    assert bid <= raw <= ask
+    assert bid == 118230.0
+    assert ask == 118240.0
+    assert is_valid_price(bid, 5) and is_valid_price(ask, 5)
 
 
 def test_realized_pnl_is_net_of_fees():

@@ -143,6 +143,7 @@ def selftest() -> int:
     cfg = Config(
         perp_watchlist=("BTC",),
         db_path=":memory:",
+        strategy="baseline",
         min_signal_score=0.40,
         max_open_positions=2,
         hyperliquid_live_trading=True,

@@ -59,6 +59,7 @@ def seed(reset=False) -> dict:
         cfg = Config(
             perp_watchlist=("BTC", "ETH"),
             db_path=CONFIG.db_path,
+            strategy="baseline",
             min_signal_score=0.40,
             hyperliquid_live_trading=True,
             hyperliquid_account_address="0xabc",

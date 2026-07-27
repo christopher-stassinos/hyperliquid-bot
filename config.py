@@ -38,8 +38,20 @@ class Config:
         default_factory=lambda: _bool("HYPERLIQUID_LIVE_TRADING", False)
     )
     strategy: str = field(
-        default_factory=lambda: os.getenv("HYPERLIQUID_STRATEGY", "baseline")
+        default_factory=lambda: os.getenv("HYPERLIQUID_STRATEGY", "market_maker")
     )
+    paper_trading: bool = field(
+        default_factory=lambda: _bool("PAPER_TRADING", True)
+    )
+    mm_quote_size_usd: float = float(os.getenv("MM_QUOTE_SIZE_USD", "50"))
+    mm_min_spread_bps: float = float(os.getenv("MM_MIN_SPREAD_BPS", "8"))
+    mm_inventory_skew_bps: float = float(os.getenv("MM_INVENTORY_SKEW_BPS", "8"))
+    mm_max_inventory_usd: float = float(os.getenv("MM_MAX_INVENTORY_USD", "250"))
+    mm_maker_fee_rate: float = float(os.getenv("MM_MAKER_FEE_RATE", "0.00015"))
+    mm_volatility_multiplier: float = float(os.getenv("MM_VOLATILITY_MULTIPLIER", "1.5"))
+    mm_min_edge_bps: float = float(os.getenv("MM_MIN_EDGE_BPS", "4"))
+    mm_trend_guard_bps: float = float(os.getenv("MM_TREND_GUARD_BPS", "1"))
+    mm_step_seconds: int = int(os.getenv("MM_STEP_SECONDS", "30"))
     perp_watchlist: tuple[str, ...] = field(
         default_factory=lambda: _csv("HYPERLIQUID_PERP_WATCHLIST", ("BTC", "ETH", "SOL"))
     )
@@ -104,6 +116,20 @@ class Config:
             )
         if self.hyperliquid_live_trading and not self.configured:
             raise ValueError("HYPERLIQUID_LIVE_TRADING is true but no wallet is configured")
+        if self.mm_quote_size_usd < self.min_order_value_usd:
+            raise ValueError("MM_QUOTE_SIZE_USD is below the venue minimum")
+        if self.mm_max_inventory_usd < self.mm_quote_size_usd:
+            raise ValueError("MM_MAX_INVENTORY_USD must cover at least one quote")
+        if self.mm_min_spread_bps <= 0 or self.mm_inventory_skew_bps < 0:
+            raise ValueError("market-maker spread must be positive and skew non-negative")
+        if self.mm_maker_fee_rate < 0:
+            raise ValueError("paper maker fee must be conservative and non-negative")
+        if self.mm_volatility_multiplier < 1 or self.mm_min_edge_bps < 0:
+            raise ValueError("volatility multiplier must be >= 1 and minimum edge non-negative")
+        if self.mm_trend_guard_bps <= 0:
+            raise ValueError("MM_TREND_GUARD_BPS must be positive")
+        if self.mm_step_seconds <= 0 or self.mm_step_seconds > 3600:
+            raise ValueError("MM_STEP_SECONDS must be in 1..3600")
 
     @property
     def hyperliquid_base_url(self) -> str:

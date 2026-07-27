@@ -1,5 +1,41 @@
 # hyperliquid_futures_lab
 
+## Paper market maker (current default)
+
+The bot now defaults to an **offline, inventory-aware paper market maker**. It places no venue orders. The live `scanner.py` path explicitly refuses `HYPERLIQUID_STRATEGY=market_maker`; this prevents the old taker-momentum executor from being mistaken for the new maker.
+
+```bash
+pip install -r requirements.txt
+python paper_mm.py --steps 5000 --seed 42
+python dashboard.py
+```
+
+Paper reports are written to `artifacts/paper_mm_report.json` and shown on the local dashboard. The simulator:
+
+- quotes post-only prices outside the observed best bid/ask;
+- obeys Hyperliquid's five-significant-figure and `szDecimals` price rules;
+- floors quote sizes and rejects sub-$10 notionals;
+- skews reservation price against inventory;
+- suppresses risk-increasing quotes at the inventory cap;
+- widens for measured short-term volatility;
+- stops catching a directional market after the trend guard engages;
+- requires the next observed book to trade fully through a quote before simulating a fill;
+- charges a conservative positive maker fee instead of assuming a rebate;
+- includes funding, mark-to-market equity, and drawdown;
+- cancels/replaces every quote each step;
+- writes `HALT` and stops quoting at the daily-loss threshold.
+
+The included seed-42 stress run is profitable in the range and shock scenarios but loses in persistent trends. Aggregate expectancy is currently negative under the conservative fill model. That is a useful failure, not a result to hide: this build is ready for **human paper testing**, not testnet or real-money use. No configuration or UI claim should call it profit-proven.
+
+### Paper verification
+
+```bash
+python -m pytest tests/test_market_maker.py -q
+python paper_mm.py --selftest
+```
+
+All generated fills are simulated. No network, wallet, or exchange client is used by the paper harness.
+
 [![CI](https://github.com/christopher-stassinos/hyperliquid-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/christopher-stassinos/hyperliquid-bot/actions/workflows/ci.yml)
 
 Local-first Hyperliquid perpetual-futures research and execution bot with SQLite telemetry, deterministic signals, realized-P&L risk accounting, venue-response validation, and protective stops.

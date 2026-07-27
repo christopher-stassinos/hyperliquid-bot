@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import subprocess
+import json
+from pathlib import Path
 from datetime import datetime, timezone
 
 from flask import Flask, jsonify, render_template
@@ -36,10 +38,25 @@ def gpu_state() -> dict:
         return {"available": False}
 
 
+def paper_market_maker_state() -> dict:
+    path = Path("artifacts/paper_mm_report.json")
+    if not path.exists():
+        return {"available": False}
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        return {"available": True, **report}
+    except (OSError, ValueError):
+        return {"available": False}
+
+
 def state() -> dict:
     store = Store(CONFIG.db_path)
     try:
-        client = HyperliquidClient.from_config(CONFIG) if CONFIG.hyperliquid_account_address else None
+        client = (
+            HyperliquidClient.from_config(CONFIG)
+            if CONFIG.hyperliquid_account_address and CONFIG.strategy != "market_maker"
+            else None
+        )
         if client:
             store.sync_positions(client.sync_positions())
         positions = store.open_positions()
@@ -65,6 +82,7 @@ def state() -> dict:
             "gpu_runs": store.latest("gpu_runs", 5),
             "training": store.training_readiness(),
             "gpu": gpu_state(),
+            "paper_market_maker": paper_market_maker_state(),
             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
     finally:

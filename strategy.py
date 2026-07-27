@@ -120,6 +120,10 @@ class LocalLLMResearchStrategy(BaselineStrategy):
 
 
 def build_strategy(cfg: Config) -> Strategy:
+    if cfg.strategy == "market_maker":
+        raise RuntimeError(
+            "market_maker is paper-only; use paper_mm.py (scanner live path is disabled)"
+        )
     if cfg.strategy == "local_gpu_llm":
         return LocalLLMResearchStrategy(cfg)
     return BaselineStrategy(cfg)

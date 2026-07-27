@@ -26,6 +26,7 @@ def snap(symbol="BTC", mark=100.0):
 def cfg(**kwargs):
     base = Config(
         perp_watchlist=("BTC", "ETH", "SOL"), db_path=":memory:",
+        strategy="baseline",
         min_signal_score=0.1, max_open_positions=1,
         hyperliquid_live_trading=True, hyperliquid_account_address="0xabc",
         hyperliquid_secret_key="0x123", max_total_notional_usd=1500,
